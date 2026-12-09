@@ -16,7 +16,9 @@ import '../core/session.dart';
 import '../core/util.dart';
 import '../core/win_dialog.dart';
 
-const logKeep = 5000;
+/// Entries kept per log view (the 日志 page and each function page), chosen on the 日志 page.
+const logKeepDefault = 5000;
+const logKeepOptions = [1000, 2000, 5000, 10000, 20000, 50000];
 
 /// Default and range for「载荷最多显示B」: bytes of each TX/RX payload kept and shown in the log.
 const payloadKeepDefault = 4096, payloadKeepMin = 16, payloadKeepMax = 65536;
@@ -177,7 +179,151 @@ class HttpOpts {
 }
 
 /// Which page produced a log entry. The 日志 page shows every entry; each function page shows only its own.
-enum LogSrc { single, multi, step }
+enum LogSrc { single, multi, reuse, step }
+
+class ReuseOpts {
+  /// Multiple resource URLs to send sequentially over a single kept-alive TCP/TLS connection.
+  final List<String> urls = ['', ''];
+  String method = 'GET';
+  int rounds = 1;
+  double interval = 0, hold = 0;
+  bool holdForever = false;
+  bool closeOnLast = false;
+  bool split = false;
+  double splitDelay = 0.2;
+  String headers = '';
+  String payload = '';
+  bool noTls = false;
+
+  String urlAt(int i) => i >= 0 && i < urls.length ? urls[i] : '';
+
+  void setUrl(int i, String v) {
+    if (i < 0) return;
+    while (urls.length <= i) {
+      urls.add('');
+    }
+    urls[i] = v.trim();
+  }
+
+  void addUrl([String v = '']) => urls.add(v.trim());
+
+  void removeUrl(int i) {
+    if (i < 0 || i >= urls.length) return;
+    urls.removeAt(i);
+    if (urls.isEmpty) urls.add('');
+  }
+
+  void moveUrl(int i, int delta) {
+    final j = i + delta;
+    if (i < 0 || i >= urls.length || j < 0 || j >= urls.length) return;
+    final tmp = urls[i];
+    urls[i] = urls[j];
+    urls[j] = tmp;
+  }
+
+  void clearUrls() {
+    urls
+      ..clear()
+      ..addAll(['', '']);
+  }
+
+  /// Replaces or appends URLs from multiline text (ignoring blank lines).
+  void setUrlsFromText(String text, {bool append = false}) {
+    final lines = const LineSplitter()
+        .convert(text)
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .take(500)
+        .toList();
+    if (lines.isEmpty) return;
+    if (append) {
+      final existing = nonEmptyUrls();
+      urls
+        ..clear()
+        ..addAll(existing)
+        ..addAll(lines);
+    } else {
+      urls
+        ..clear()
+        ..addAll(lines);
+    }
+    if (urls.length < 2) urls.add('');
+  }
+
+  List<String> nonEmptyUrls() => [
+    for (final u in urls)
+      if (u.trim().isNotEmpty) u.trim(),
+  ];
+
+  List<String> _trimmedUrls() {
+    var n = urls.length;
+    while (n > 0 && urls[n - 1].trim().isEmpty) {
+      n--;
+    }
+    return [for (var i = 0; i < n; i++) urls[i].trim()];
+  }
+
+  HttpJob job(Settings s, String firstUrl, int totalRequests) => HttpJob(
+    firstUrl,
+    method: method.trim().toUpperCase().isEmpty
+        ? 'GET'
+        : method.trim().toUpperCase(),
+    headers: headers,
+    keepAlive: !closeOnLast || holdForever || hold > 0,
+    requestsPerConn: totalRequests < 1 ? 1 : totalRequests,
+    interval: interval,
+    hold: hold,
+    timeout: s.timeout,
+    connectTimeout: s.connectTimeout,
+    nodelay: s.nodelay,
+    splitSend: split,
+    splitDelay: splitDelay,
+    body: unescape(payload),
+    verifyCerts: s.verifyCerts,
+  );
+
+  Map<String, Object?> toJson() => {
+    'urls': _trimmedUrls(),
+    'method': method,
+    'rounds': rounds,
+    'interval': interval,
+    'hold': hold,
+    'holdForever': holdForever,
+    'closeOnLast': closeOnLast,
+    'split': split,
+    'splitDelay': splitDelay,
+    'headers': headers,
+    'payload': payload,
+    'noTls': noTls,
+  };
+
+  void fromJson(Map m) {
+    final u = m['urls'];
+    if (u is List) {
+      final loaded = u
+          .take(500)
+          .map((x) => x is String ? x.trim() : '')
+          .toList();
+      urls
+        ..clear()
+        ..addAll(loaded);
+      while (urls.length < 2) {
+        urls.add('');
+      }
+    }
+    method = _rdOf(m, 'method', httpMethods, method);
+    rounds = _rd(m, 'rounds', rounds).clamp(1, 1000);
+    interval = _rd(m, 'interval', interval);
+    hold = _rd(m, 'hold', hold);
+    holdForever = _rd(m, 'holdForever', holdForever);
+    closeOnLast = _rd(m, 'closeOnLast', closeOnLast);
+    split = _rd(m, 'split', split);
+    splitDelay = _rd(m, 'splitDelay', splitDelay);
+    headers = _rd(m, 'headers', headers);
+    payload = _rd(m, 'payload', payload);
+    noTls = _rd(m, 'noTls', noTls);
+  }
+}
 
 class LogItem {
   LogItem(this.e, this.payload, [int? fullLen, this.src])
@@ -294,6 +440,7 @@ class AppState {
   final settings = Settings();
   final single = HttpOpts();
   final multi = HttpOpts();
+  final reuse = ReuseOpts();
   final step = StepOpts();
   int mCount = 10, mConc = 10;
   double mStagger = 0;
@@ -345,6 +492,8 @@ class AppState {
         return AppExitResponse.exit;
       },
     );
+    // Runtime copies of instances closed since the last start (in background).
+    unawaited(st.cleanInstances());
     return st;
   }
 
@@ -362,6 +511,7 @@ class AppState {
     'settings': settings.toJson(),
     'single': single.toJson(),
     'multi': multi.toJson(),
+    'reuse': reuse.toJson(),
     'step': step.toJson(),
     'mCount': mCount,
     'mConc': mConc,
@@ -375,6 +525,9 @@ class AppState {
     'showPayload': showPayload,
     'autoscroll': autoscroll,
     'payloadMax': payloadMax,
+    'logKeep': logKeep,
+    'layout': layout,
+    'collapsed': collapsedPanels.toList()..sort(),
     'payloadHistory': payloadHistory,
   };
 
@@ -384,6 +537,7 @@ class AppState {
     final legacy = Settings.legacyUrl(sub('settings'));
     single.fromJson(sub('single'));
     multi.fromJson(sub('multi'));
+    reuse.fromJson(sub('reuse'));
     step.fromJson(sub('step'));
     // Old versions persisted an implicit false even when no override was chosen.
     if (_rd(m, 'version', 1) < 2 && step.verify == false) step.verify = null;
@@ -414,6 +568,24 @@ class AppState {
       'payloadMax',
       payloadMax,
     ).clamp(payloadKeepMin, payloadKeepMax);
+    final keep = _rd(m, 'logKeep', logKeep);
+    logKeep = logKeepOptions.contains(keep) ? keep : logKeepDefault;
+    final lay = m['layout'];
+    if (lay is Map) {
+      layout.clear();
+      for (final e in lay.entries) {
+        final v = e.value;
+        if (e.key is String && v is num && v >= 0 && v <= 1) {
+          layout[e.key as String] = v.toDouble();
+        }
+      }
+    }
+    final col = m['collapsed'];
+    if (col is List) {
+      collapsedPanels
+        ..clear()
+        ..addAll(col.whereType<String>());
+    }
     final h = m['payloadHistory'];
     if (h is List) {
       payloadHistory
@@ -562,36 +734,66 @@ class AppState {
   final logs = <LogItem>[];
   final logVersion = ValueNotifier(0);
   final rowsVersion = ValueNotifier(0);
+  final reuseRowsVersion = ValueNotifier(0);
   final status = ValueNotifier(0); // running state, summary, step state
   final rows = <int, RowData>{};
+  final reuseRows = <int, ReuseRowData>{};
+  ReuseConnInfo? reuseConn;
   bool showHex = false, showPayload = true, autoscroll = true;
   int payloadMax = payloadKeepDefault;
+
+  /// Entries kept in each log view; one of [logKeepOptions].
+  int logKeep = logKeepDefault;
   int totalLogs = 0;
 
-  /// 单连接 and 多连接 run independently: each page has its own runner, busy state and 停止.
+  /// Dragged page layout, as shares of the available height: `<page>.top` = the
+  /// options panel's maximum, `<page>.mid` = the list's share of list + log.
+  final Map<String, double> layout = {};
+
+  /// Pages whose options panel is collapsed to a one-line summary.
+  final Set<String> collapsedPanels = {};
+
+  void setLayout(String key, double share) {
+    layout[key] = (share.clamp(0.0, 1.0) * 1000).roundToDouble() / 1000;
+  }
+
+  void resetLayout(String key) => layout.remove(key);
+
+  void setPanelCollapsed(String page, bool collapsed) {
+    if (collapsed) {
+      collapsedPanels.add(page);
+    } else {
+      collapsedPanels.remove(page);
+    }
+  }
+
+  /// 单连接, 多连接 and 连接复用 run independently: each page has its own runner, busy state and 停止.
   MultiRunner? singleRunner, multiRunner;
+  ReuseRunner? reuseRunner;
 
   /// Connection URL of the current 分阶段 session (steps ②–⑥ use it, not whatever the box says now).
   String stepUrl = '';
   TcpSession? stepSess;
   Map<String, Object?>? lastSummary;
+  Map<String, Object?>? lastReuseSummary;
   String? lastNote;
 
   final List<LogItem> _pending = [];
   bool _disposed = false;
-  bool _singleStarting = false, _multiStarting = false;
+  bool _singleStarting = false, _multiStarting = false, _reuseStarting = false;
   bool _stepStarting = false, _stepOperating = false;
-  int _singleEpoch = 0, _multiEpoch = 0, _stepEpoch = 0;
+  int _singleEpoch = 0, _multiEpoch = 0, _reuseEpoch = 0, _stepEpoch = 0;
   late final Timer _timer;
   final messenger = GlobalKey<ScaffoldMessengerState>();
 
   bool get singleBusy => _singleStarting || (singleRunner?.running ?? false);
   bool get multiBusy => _multiStarting || (multiRunner?.running ?? false);
+  bool get reuseBusy => _reuseStarting || (reuseRunner?.running ?? false);
   bool get stepBusy => _stepStarting || _stepOperating;
   bool get stepVerify => step.verify ?? settings.verifyCerts;
 
   /// Anything running (app-bar spinner).
-  bool get busy => singleBusy || multiBusy || stepBusy;
+  bool get busy => singleBusy || multiBusy || reuseBusy || stepBusy;
 
   void _notifyStatus() {
     if (!_disposed) status.value++;
@@ -636,7 +838,10 @@ class AppState {
     if (_pending.isEmpty) return;
     final batch = List<LogItem>.of(_pending);
     _pending.clear();
-    var logged = false, rowsChanged = false, statusChanged = false;
+    var logged = false,
+        rowsChanged = false,
+        reuseRowsChanged = false,
+        statusChanged = false;
     for (final item in batch) {
       final e = item.e, src = item.src;
       if (e.kind == 'row') {
@@ -646,8 +851,26 @@ class AppState {
         rowsChanged = true;
         continue;
       }
+      if (e.kind == 'reuse_row') {
+        if (src != LogSrc.reuse) continue;
+        final r = e.data as ReuseRowData;
+        reuseRows[r.idx] = r;
+        reuseRowsChanged = true;
+        continue;
+      }
+      if (e.kind == 'reuse_conn') {
+        if (src != LogSrc.reuse) continue;
+        reuseConn = e.data as ReuseConnInfo;
+        reuseRowsChanged = true;
+        statusChanged = true;
+        continue;
+      }
       if (e.kind == 'done' && src == LogSrc.multi) {
         lastSummary = e.data as Map<String, Object?>;
+        statusChanged = true;
+      }
+      if (e.kind == 'done' && src == LogSrc.reuse) {
+        lastReuseSummary = e.data as Map<String, Object?>;
         statusChanged = true;
       }
       if (e.kind == 'state' || e.kind == 'close') statusChanged = true;
@@ -656,13 +879,26 @@ class AppState {
       totalLogs++;
       logged = true;
     }
-    if (logs.length > logKeep) logs.removeRange(0, logs.length - logKeep);
-    for (final l in pageLogs.values) {
-      if (l.length > logKeep) l.removeRange(0, l.length - logKeep);
-    }
+    _trimLogs();
     if (logged) logVersion.value++;
     if (rowsChanged) rowsVersion.value++;
+    if (reuseRowsChanged) reuseRowsVersion.value++;
     if (statusChanged) status.value++;
+  }
+
+  void _trimLogs() {
+    for (final l in [logs, ...pageLogs.values]) {
+      if (l.length > logKeep) l.removeRange(0, l.length - logKeep);
+    }
+  }
+
+  /// Changes how many entries each log view keeps; a smaller value drops the oldest at once.
+  void setLogKeep(int keep) {
+    if (!logKeepOptions.contains(keep) || keep == logKeep) return;
+    logKeep = keep;
+    _trimLogs();
+    logVersion.value++;
+    _notifyStatus();
   }
 
   /// Start a genuinely differently named executable, not a renamed window.
@@ -683,13 +919,7 @@ class AppState {
     launchingInstance = true;
     _notifyStatus();
     try {
-      final launcher =
-          instanceLauncher ??
-          NamedInstanceLauncher(
-            storageRoot: Directory(
-              '${await Native.applicationDataDir()}${Platform.pathSeparator}instances',
-            ),
-          );
+      final launcher = await _launcher();
       final result = await launcher.launch(
         filename,
         preferences: snapshot,
@@ -709,6 +939,67 @@ class AppState {
       launchingInstance = false;
       _notifyStatus();
     }
+  }
+
+  NamedInstanceLauncher? _defaultLauncher;
+  Future<NamedInstanceLauncher> _launcher() async =>
+      instanceLauncher ??
+      (_defaultLauncher ??= NamedInstanceLauncher(
+        storageRoot: Directory(
+          '${await Native.applicationDataDir()}${Platform.pathSeparator}instances',
+        ),
+      ));
+
+  /// Folder holding every named instance (for 打开目录).
+  Future<String> instancesDir() async => (await _launcher()).storageRoot.path;
+
+  /// Latest scan of the instance folder (null until the first one finishes).
+  InstanceCleanup? instanceStorage;
+  bool cleaningInstances = false;
+
+  /// Removed by this window so far.
+  int instancesRemoved = 0, instanceBytesFreed = 0;
+  Future<void> _instanceJobs = Future<void>.value();
+
+  /// Deletes the runtime copies of closed instances (running ones are never
+  /// touched). Download files are kept unless [deleteDownloads] is set.
+  /// Runs one at a time; never throws.
+  Future<InstanceCleanup?> cleanInstances({bool deleteDownloads = false}) {
+    if (_disposed || !supportsNamedInstances) {
+      return Future<InstanceCleanup?>.value();
+    }
+    final job = _instanceJobs.then((_) async {
+      if (_disposed) return null;
+      cleaningInstances = true;
+      _notifyStatus();
+      try {
+        final r = await (await _launcher()).cleanClosedInstances(
+          deleteDownloads: deleteDownloads,
+        );
+        if (_disposed) return r;
+        instanceStorage = r;
+        instancesRemoved += r.removed;
+        instanceBytesFreed += r.freedBytes;
+        if (r.removed > 0 || r.deletedFiles > 0) {
+          note(
+            '已清理 ${r.removed} 个已关闭的多开实例，释放 ${fmtSize(r.freedBytes)}'
+            '${r.deletedFiles > 0 ? '（含 ${r.deletedFiles} 个下载文件）' : ''}',
+          );
+        }
+        for (final e in r.errors.take(3)) {
+          _enqueue(Ev(0, 'err', '多开实例清理未完成: $e'), null);
+        }
+        return r;
+      } catch (e) {
+        if (!_disposed) _enqueue(Ev(0, 'err', '多开实例清理失败: $e'), null);
+        return null;
+      } finally {
+        cleaningInstances = false;
+        _notifyStatus();
+      }
+    });
+    _instanceJobs = job;
+    return job;
   }
 
   // ---------------------------------------------------------------- actions
@@ -874,6 +1165,99 @@ class AppState {
     }
   }
 
+  Future<void> runReuse([BuildContext? context]) async {
+    if (_disposed || _checkBusy(reuseBusy)) return;
+    final epoch = ++_reuseEpoch;
+    _reuseStarting = true;
+    _notifyStatus();
+    try {
+      final ({
+        List<String> urls,
+        String scheme,
+        String host,
+        int port,
+        List<String> otherHosts,
+      }) resolved;
+      try {
+        resolved = resolveReuseUrls(reuse.urls);
+      } catch (e) {
+        final msg = e is FormatException ? e.message : '$e';
+        toast(msg);
+        _enqueue(Ev(0, 'err', msg), LogSrc.reuse);
+        return;
+      }
+      if (resolved.otherHosts.isNotEmpty && context != null && context.mounted) {
+        final go = await confirm(
+          context,
+          '不同主机名确认',
+          '第 1 个链接目标是 ${resolved.host}，但列表里还包含其他主机名：${resolved.otherHosts.join('、')}。\n'
+              '连接复用模式只建立 1 条到 ${resolved.host}:${resolved.port} 的 TCP/TLS 连接，后续请求会在同一条连接上发送（仅改变 Host 头）。仍要继续？',
+        );
+        if (!go || _disposed || epoch != _reuseEpoch) return;
+      }
+      final rounds = reuse.rounds < 1 ? 1 : reuse.rounds;
+      final totalRequests = resolved.urls.length * rounds;
+      final job = reuse.job(settings, resolved.urls.first, totalRequests);
+      final proxy = settings.proxy.copy();
+      final br = settings.bindRange, savePath = settings.savePath;
+      final noTls = reuse.noTls;
+      final holdForever = reuse.holdForever;
+      final closeOnLast = reuse.closeOnLast;
+      final payload = reuse.payload;
+      unawaited(rememberUrls(resolved.urls.toSet().toList().reversed));
+      final outbound = await proxy.resolved();
+      if (_disposed || epoch != _reuseEpoch) return;
+      reuseRows.clear();
+      reuseConn = null;
+      reuseRowsVersion.value++;
+      lastReuseSummary = null;
+      rememberPayload(payload);
+      note(
+        '连接复用测试：1 条 TCP 连接依次发送 ${resolved.urls.length} 个链接'
+        '${rounds > 1 ? ' × $rounds 轮（共 $totalRequests 个请求）' : ''}'
+        '，目标 ${resolved.scheme}://${resolved.host}:${resolved.port} via ${outbound.describe()}',
+        LogSrc.reuse,
+      );
+      if (noTls && resolved.scheme == 'https') {
+        note('已勾选「不做 TLS 握手」：https 连接在 TCP 握手后直接发送明文 HTTP 请求', LogSrc.reuse);
+      }
+      final r = ReuseRunner(
+        resolved.urls,
+        job,
+        outbound,
+        sinkFor(LogSrc.reuse),
+        rounds: rounds,
+        holdForever: holdForever,
+        closeOnLast: closeOnLast,
+        bindRange: br,
+        saveDir: savePath,
+        noTls: noTls,
+      );
+      if (_disposed || epoch != _reuseEpoch) {
+        r.cancel();
+        return;
+      }
+      reuseRunner = r;
+      r.start();
+      _notifyStatus();
+      r.done.then(
+        (_) => _notifyStatus(),
+        onError: (Object e, StackTrace st) {
+          _enqueue(Ev(0, 'err', '连接复用测试异常终止: $e'), LogSrc.reuse);
+          _notifyStatus();
+        },
+      );
+    } catch (e) {
+      if (epoch == _reuseEpoch && !_disposed) {
+        _enqueue(Ev(0, 'err', '启动连接复用失败: $e'), LogSrc.reuse);
+        toast('启动连接复用失败: $e');
+      }
+    } finally {
+      if (epoch == _reuseEpoch) _reuseStarting = false;
+      _notifyStatus();
+    }
+  }
+
   void _start(LogSrc src, MultiRunner r) {
     if (_disposed) {
       r.cancel();
@@ -897,16 +1281,25 @@ class AppState {
 
   /// Stop also invalidates a run that is still awaiting history/proxy/dialog IO.
   void stop(LogSrc src) {
-    final running = src == LogSrc.multi ? multiBusy : singleBusy;
+    final running = switch (src) {
+      LogSrc.multi => multiBusy,
+      LogSrc.reuse => reuseBusy,
+      _ => singleBusy,
+    };
     if (!running) return;
-    if (src == LogSrc.multi) {
-      _multiEpoch++;
-      _multiStarting = false;
-      multiRunner?.cancel();
-    } else {
-      _singleEpoch++;
-      _singleStarting = false;
-      singleRunner?.cancel();
+    switch (src) {
+      case LogSrc.multi:
+        _multiEpoch++;
+        _multiStarting = false;
+        multiRunner?.cancel();
+      case LogSrc.reuse:
+        _reuseEpoch++;
+        _reuseStarting = false;
+        reuseRunner?.cancel();
+      default:
+        _singleEpoch++;
+        _singleStarting = false;
+        singleRunner?.cancel();
     }
     note('已请求停止', src);
     _notifyStatus();
@@ -1185,6 +1578,37 @@ class AppState {
     toast('已导出 ${f.path}');
   }
 
+  Future<void> exportReuseCsv() async {
+    if (reuseRows.isEmpty) {
+      toast('表格为空');
+      return;
+    }
+    String q(String v) =>
+        v.contains(RegExp(r'[",\n]')) ? '"${v.replaceAll('"', '""')}"' : v;
+    final sb = StringBuffer('﻿')
+      ..writeln(ReuseRowData.csvHeader.map(q).join(','));
+    for (final k in reuseRows.keys.toList()..sort()) {
+      sb.writeln(reuseRows[k]!.toCsv().map(q).join(','));
+    }
+    if (lastReuseSummary != null) {
+      sb.writeln();
+      sb.writeln(
+        '出站,${q((await settings.proxy.resolved()).describe())}',
+      );
+      for (final l in (lastReuseSummary!['text'] as String).split('\n')) {
+        sb.writeln(q(l.trim()));
+      }
+    }
+    final f = await _savePath('导出 CSV', 'reuse_${_stamp()}.csv', 'csv', (
+      'CSV',
+      '*.csv',
+    ));
+    if (f == null) return;
+    await f.writeAsString(sb.toString());
+    note('已导出 CSV -> ${f.path}', LogSrc.reuse);
+    toast('已导出 ${f.path}');
+  }
+
   Future<void> saveLog() async {
     final f = await _savePath('保存日志', 'nettest_${_stamp()}.log', 'log', (
       '日志',
@@ -1268,9 +1692,11 @@ class AppState {
     _disposed = true;
     _singleEpoch++;
     _multiEpoch++;
+    _reuseEpoch++;
     _stepEpoch++;
     singleRunner?.cancel();
     multiRunner?.cancel();
+    reuseRunner?.cancel();
     stepSess?.close();
     _pending.clear();
     _life?.dispose();

@@ -33,6 +33,17 @@ class _Launcher extends NamedInstanceLauncher {
       profileDirectory: 'C:/isolated/profile',
     ),
   );
+
+  /// Never scans the real temp folder; returns [storage] instead.
+  InstanceCleanup storage = InstanceCleanup();
+  final cleanups = <bool>[];
+  @override
+  Future<InstanceCleanup> cleanClosedInstances({
+    bool deleteDownloads = false,
+  }) async {
+    cleanups.add(deleteDownloads);
+    return storage;
+  }
 }
 
 Future<AppState> _mount(
@@ -86,6 +97,48 @@ void _desktopTest(String name, WidgetTesterCallback body) => testWidgets(
 );
 
 void main() {
+  _desktopTest(
+    'opening the dialog cleans closed instances and offers to delete kept downloads',
+    (tester) async {
+      final launcher = _Launcher()
+        ..storage = (InstanceCleanup()
+          ..removed = 3
+          ..freedBytes = 3 * 35 * 1024 * 1024
+          ..running = 1
+          ..keptDirs = 2
+          ..keptFiles = 7
+          ..keptBytes = 4096);
+      final st = await _mount(tester, launcher);
+      try {
+        await _open(tester);
+        expect(launcher.cleanups, [false], reason: 'opening only removes runtime copies');
+        expect(find.textContaining('运行中 1 个'), findsOneWidget);
+        expect(find.textContaining('本窗口已清理 3 个'), findsOneWidget);
+        expect(find.textContaining('2 个目录，7 个文件'), findsOneWidget);
+        expect(st.logs.any((l) => l.e.msg.contains('已清理 3 个已关闭的多开实例')), isTrue);
+
+        await tester.tap(find.text('删除这些下载'));
+        await tester.pumpAndSettle();
+        expect(find.text('删除已关闭实例的下载'), findsOneWidget);
+        await tester.tap(find.text('取消').last);
+        await tester.pumpAndSettle();
+        expect(launcher.cleanups, [false], reason: 'cancel deletes nothing');
+
+        launcher.storage = InstanceCleanup()..deletedFiles = 7;
+        await tester.tap(find.text('删除这些下载'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('继续'));
+        await tester.pumpAndSettle();
+        expect(launcher.cleanups, [false, true]);
+        expect(find.textContaining('个目录，'), findsNothing, reason: 'nothing is kept any more');
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+      } finally {
+        st.dispose();
+      }
+    },
+  );
+
   _desktopTest(
     'multi-instance dialog validates real process filenames before launching',
     (tester) async {

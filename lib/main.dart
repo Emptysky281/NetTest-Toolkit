@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'ui/app_state.dart';
 import 'ui/instance_dialog.dart';
+import 'ui/reuse_page.dart';
 import 'ui/run_pages.dart';
 import 'ui/settings_page.dart';
 import 'ui/step_log_pages.dart';
@@ -39,12 +40,13 @@ class Home extends StatefulWidget {
 
 class _HomeState extends State<Home> {
   int tab = 1;
-  static const titles = ['设置', '单连接', '多连接', 'TCP/TLS 分阶段', '日志'];
+  static const titles = ['设置', '单连接', '多连接', '连接复用', 'TCP/TLS 分阶段', '日志'];
 
   static const _dest = [
     (Icons.settings, '设置'),
     (Icons.call_made, '单连接'),
     (Icons.hub, '多连接'),
+    (Icons.link, '连接复用'),
     (Icons.stairs, '分阶段'),
     (Icons.article, '日志'),
   ];
@@ -58,6 +60,7 @@ class _HomeState extends State<Home> {
         SettingsPage(st),
         SinglePage(st),
         MultiPage(st),
+        ReusePage(st),
         StepPage(st),
         LogPage(st),
       ],

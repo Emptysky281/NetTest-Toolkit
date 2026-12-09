@@ -29,7 +29,11 @@ flutter pub get
 
 `-DartPath` 只替换静态分析入口（执行 `dart analyze --fatal-infos`），依赖解析和测试仍使用指定的 Flutter；未传入时继续使用 `flutter analyze --no-pub`。已执行过 `flutter pub get` 且依赖缓存完整时，可加 `-SkipPubGet`。
 
-- `test/core/instance_test.dart`、`test/ui/instance_ui_test.dart`：自定义进程名、独立配置、启动错误、界面流程。
+- `test/core/instance_test.dart`、`test/ui/instance_ui_test.dart`：自定义进程名、独立配置、启动错误、界面流程，以及已关闭实例清理（含真实运行进程、准备中锁、链接不跟随、下载保留）。
+- `test/core/reuse_runner_test.dart`、`test/ui/reuse_page_test.dart`：连接复用 URL 校验、单连接多资源顺序下载与落盘、对端中途关闭、桌面与 Android 窄屏界面及日志隔离。
+- `test/ui/multi_rows_test.dart`：多连接连接列表的自动跟随、手动上翻暂停、回到最新和新一轮运行。
+- `test/ui/split_page_test.dart`：参数区收起/摘要、拖动调整高度、记住与双击恢复，运行汇总折叠。
+- `integration_test/multi_list_test.dart`：在真实 Windows 窗口中对本地服务器发起 120 个连接，确认连接列表全程跟随最新连接；使用 `flutter test integration_test/multi_list_test.dart -d windows`，只用临时设置目录。
 - `test/ui/log_scroll_test.dart`：Windows 平台模式的逐帧尾部跟随、长响应、阅读位置与日志淘汰。
 - `test/core/download_stability_test.dart`、`test/core/stability_test.dart`：本地下载、取消、DNS、状态与证书回归。
 - `test/state/prefs_test.dart`、`test/ui/log_pages_test.dart`、`test/ui/pages_independent_test.dart`、`test/ui/ui_stability_test.dart`：设置和实际界面。
@@ -64,7 +68,7 @@ flutter build apk --release --split-per-abi
 
 - 主程序设置：Windows 应用支持目录下的 `settings.json` / `url_history.json`。
 - 每次新建多开实例：`instances/<实例ID>/bundle/` 保存运行副本，`profile/` 保存独立设置，`profile/downloads/` 保存下载。
-- 同一个已创建 EXE 再次打开会复用同一 profile；需要完全隔离时应从「多开」创建新的副本。
+- 实例关闭后，运行副本和独立设置在下次任一窗口启动或打开「多开」窗口时自动删除；`profile/downloads/` 中有文件时保留，由用户在「多开」窗口确认删除。正在运行的实例通过“EXE/DLL 无法以写方式打开”识别，不会被删除。
 - 测试和审核记录保留在本地，不随源码上传；`test/fixtures/` 是明确标注的专用测试材料，不是真实服务密钥。
 
 ## 仓库边界

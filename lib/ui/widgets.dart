@@ -1,4 +1,7 @@
 // Reusable form widgets and the live log view.
+import 'dart:math';
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -158,7 +161,7 @@ class Check extends StatelessWidget {
   );
 }
 
-class Drop extends StatelessWidget {
+class Drop<T> extends StatelessWidget {
   const Drop(
     this.label,
     this.value,
@@ -166,15 +169,20 @@ class Drop extends StatelessWidget {
     this.onChanged, {
     super.key,
     this.width = 120,
+    this.itemLabel,
   });
-  final String label, value;
-  final List<String> items;
-  final ValueChanged<String> onChanged;
+  final String label;
+  final T value;
+  final List<T> items;
+  final ValueChanged<T> onChanged;
   final double width;
+
+  /// Text shown for an item (default: its toString).
+  final String Function(T)? itemLabel;
   @override
   Widget build(BuildContext context) => SizedBox(
     width: width,
-    child: DropdownButtonFormField<String>(
+    child: DropdownButtonFormField<T>(
       initialValue: value,
       isDense: true,
       isExpanded: true,
@@ -184,7 +192,8 @@ class Drop extends StatelessWidget {
         border: const OutlineInputBorder(),
       ),
       items: [
-        for (final i in items) DropdownMenuItem(value: i, child: Text(i)),
+        for (final i in items)
+          DropdownMenuItem(value: i, child: Text(itemLabel?.call(i) ?? '$i')),
       ],
       onChanged: (v) => onChanged(v ?? value),
     ),
@@ -444,8 +453,11 @@ Widget section(String title, List<Widget> children) => Padding(
   ),
 );
 
-/// Top area scrolls (max [maxFraction] of height); live log fills the rest.
-class SplitPage extends StatelessWidget {
+/// A function page: options on top (scrollable, collapsible to one line), an
+/// always-visible action bar, an optional list and the page's live log.
+/// The options height and the list/log split are dragged with the bars between
+/// them (double-click a grip to reset) and are remembered per page.
+class SplitPage extends StatefulWidget {
   const SplitPage({
     super.key,
     required this.top,
@@ -454,6 +466,7 @@ class SplitPage extends StatelessWidget {
     this.middle,
     this.actions,
     this.logSrc,
+    this.summary,
   });
   final Widget top;
 
@@ -464,27 +477,261 @@ class SplitPage extends StatelessWidget {
   /// Always-visible bar below the scrollable options.
   final Widget? actions;
   final AppState st;
+
+  /// Default maximum height share of the options (shorter options use less).
   final double maxFraction;
+
+  /// Shown in place of the options while they are collapsed.
+  final String Function()? summary;
+
+  /// Default share of the list in list + log.
+  static const midDefault = 0.6;
+
+  /// Space always left for the action bar, list and log below the options.
+  static const minRest = 160.0;
+  @override
+  State<SplitPage> createState() => _SplitPageState();
+}
+
+class _SplitPageState extends State<SplitPage> {
+  final _topKey = GlobalKey(), _contentKey = GlobalKey();
+  final _midKey = GlobalKey(), _logKey = GlobalKey();
+  double _total = 0, _drag = 0, _area = 0, _before = 0;
+
+  AppState get st => widget.st;
+  String get _id => widget.logSrc?.name ?? 'page';
+  String get _topKeyName => '$_id.top';
+  String get _midKeyName => '$_id.mid';
+  bool get _collapsed => st.collapsedPanels.contains(_id);
+  double get _topShare => st.layout[_topKeyName] ?? widget.maxFraction;
+  double get _midShare =>
+      (st.layout[_midKeyName] ?? SplitPage.midDefault).clamp(0.1, 0.9);
+
+  static double _h(GlobalKey k) =>
+      (k.currentContext?.findRenderObject() as RenderBox?)?.size.height ?? 0;
+
+  void _setCollapsed(bool v) => setState(() => st.setPanelCollapsed(_id, v));
+
+  // ---- options height
+  void _topStart() {
+    _before = _topShare;
+    if (_collapsed) {
+      st.setPanelCollapsed(_id, false);
+      _drag = 0;
+      st.setLayout(_topKeyName, 0);
+    } else {
+      _drag = _h(_topKey);
+    }
+    setState(() {});
+  }
+
+  void _topUpdate(double dy) {
+    if (_total <= 0) return;
+    // Never taller than the options themselves, so the bar follows the pointer.
+    final content = _h(_contentKey);
+    final limit = max(0.0, _total - SplitPage.minRest);
+    _drag = (_drag + dy).clamp(0.0, content > 0 ? min(content, limit) : limit);
+    setState(() => st.setLayout(_topKeyName, _drag / _total));
+  }
+
+  void _topEnd() {
+    if (_drag < 40) {
+      // Dragged (almost) shut: collapse, and reopen later at the earlier size.
+      setState(() {
+        st.setLayout(_topKeyName, _before > 0.05 ? _before : widget.maxFraction);
+        st.setPanelCollapsed(_id, true);
+      });
+    }
+  }
+
+  void _topReset() => setState(() {
+    st.resetLayout(_topKeyName);
+    st.setPanelCollapsed(_id, false);
+  });
+
+  // ---- list / log split
+  void _midStart() {
+    _drag = _h(_midKey);
+    _area = _drag + _h(_logKey);
+  }
+
+  void _midUpdate(double dy) {
+    if (_area <= 0) return;
+    _drag = (_drag + dy).clamp(_area * 0.1, _area * 0.9);
+    setState(() => st.setLayout(_midKeyName, _drag / _area));
+  }
+
+  Widget _optionsBar() {
+    final summary = _collapsed ? widget.summary?.call() ?? '' : '';
+    const small = TextStyle(fontSize: 12, color: Colors.black54);
+    return _DragBar(
+      key: ValueKey('options-bar-$_id'),
+      height: 28,
+      color: Theme.of(context).colorScheme.surfaceContainerLow,
+      onStart: _topStart,
+      onUpdate: _topUpdate,
+      onEnd: _topEnd,
+      onReset: _topReset,
+      tooltip: '拖动调整参数区高度，拖到顶部可收起；双击恢复默认',
+      left: _collapsed
+          ? Padding(
+              padding: const EdgeInsets.only(left: 12),
+              child: Text(
+                summary.isEmpty ? '参数已收起' : summary,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: small,
+              ),
+            )
+          : null,
+      right: TextButton.icon(
+        style: TextButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          textStyle: const TextStyle(fontSize: 12),
+        ),
+        onPressed: () => _setCollapsed(!_collapsed),
+        icon: Icon(
+          _collapsed ? Icons.unfold_more : Icons.unfold_less,
+          size: 16,
+        ),
+        label: Text(_collapsed ? '展开参数' : '收起参数'),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-    builder: (c, box) => Column(
-      children: [
-        ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: box.maxHeight * maxFraction),
-          child: SingleChildScrollView(child: top),
-        ),
-        if (actions != null)
-          Material(
-            elevation: 1,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-              child: SizedBox(width: double.infinity, child: actions!),
+    builder: (c, box) {
+      _total = box.maxHeight;
+      final topMax = min(
+        _total * _topShare,
+        max(0.0, _total - SplitPage.minRest),
+      );
+      final mid = (_midShare * 1000).round();
+      return Column(
+        children: [
+          // Offstage, not removed: collapsing keeps the form state (half-typed
+          // fields, controllers) and takes no height.
+          Offstage(
+            offstage: _collapsed,
+            child: ConstrainedBox(
+              key: _topKey,
+              constraints: BoxConstraints(maxHeight: topMax),
+              child: SingleChildScrollView(
+                child: KeyedSubtree(key: _contentKey, child: widget.top),
+              ),
             ),
           ),
-        if (middle != null) Expanded(flex: 3, child: middle!),
-        const Divider(height: 1),
-        Expanded(flex: 2, child: LogView(st, src: logSrc)),
-      ],
+          _optionsBar(),
+          if (widget.actions != null)
+            Material(
+              elevation: 1,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                child: SizedBox(width: double.infinity, child: widget.actions!),
+              ),
+            ),
+          if (widget.middle != null) ...[
+            Expanded(
+              flex: mid,
+              child: KeyedSubtree(key: _midKey, child: widget.middle!),
+            ),
+            _DragBar(
+              key: ValueKey('split-bar-$_id'),
+              height: 10,
+              color: Theme.of(context).colorScheme.surfaceContainerHigh,
+              onStart: _midStart,
+              onUpdate: _midUpdate,
+              onReset: () => setState(() => st.resetLayout(_midKeyName)),
+              tooltip: '拖动调整列表和日志的高度；双击恢复默认',
+            ),
+            Expanded(
+              flex: 1000 - mid,
+              child: LogView(st, key: _logKey, src: widget.logSrc),
+            ),
+          ] else ...[
+            const Divider(height: 1),
+            Expanded(child: LogView(st, src: widget.logSrc)),
+          ],
+        ],
+      );
+    },
+  );
+}
+
+/// A horizontal bar dragged vertically, with a grip in the middle (double-click
+/// the grip to reset) and optional content on either side.
+class _DragBar extends StatelessWidget {
+  const _DragBar({
+    super.key,
+    required this.height,
+    required this.color,
+    required this.onStart,
+    required this.onUpdate,
+    required this.onReset,
+    required this.tooltip,
+    this.onEnd,
+    this.left,
+    this.right,
+  });
+  final double height;
+  final Color color;
+  final VoidCallback onStart, onReset;
+  final VoidCallback? onEnd;
+  final ValueChanged<double> onUpdate;
+  final String tooltip;
+  final Widget? left, right;
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    cursor: SystemMouseCursors.resizeRow,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      // Count the movement from the press, so the bar stays under the pointer
+      // instead of lagging by the drag slop (noticeable with touch).
+      dragStartBehavior: DragStartBehavior.down,
+      onVerticalDragStart: (_) => onStart(),
+      onVerticalDragUpdate: (d) => onUpdate(d.delta.dy),
+      onVerticalDragEnd: (_) => onEnd?.call(),
+      child: Container(
+        height: height,
+        color: color,
+        child: Row(
+          children: [
+            Expanded(child: left ?? const SizedBox.shrink()),
+            Tooltip(
+              message: tooltip,
+              waitDuration: const Duration(milliseconds: 600),
+              // Double-tap only on the grip, so taps on the buttons stay instant.
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onDoubleTap: onReset,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: max(0.0, (height - 4) / 2),
+                  ),
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.black26,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: right ?? const SizedBox.shrink(),
+              ),
+            ),
+          ],
+        ),
+      ),
     ),
   );
 }

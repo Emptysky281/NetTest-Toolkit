@@ -493,3 +493,573 @@ class MultiRunner {
     };
   }
 }
+
+/// Validates and resolves a list of URLs to be sent sequentially over one TCP/TLS connection.
+/// Blank entries are ignored; entries after the first that start with `/` reuse the first URL's origin.
+/// Throws [FormatException] if empty, invalid, or if any entry differs in scheme or port.
+({
+  List<String> urls,
+  String scheme,
+  String host,
+  int port,
+  List<String> otherHosts,
+})
+resolveReuseUrls(List<String> raw) {
+  final entries = [
+    for (final item in raw)
+      if (item.trim().isNotEmpty) item.trim(),
+  ];
+  if (entries.isEmpty) {
+    throw const FormatException('请至少填写一个目标 URL');
+  }
+  final first = parseUrl(entries.first);
+  final defPort = first.scheme == 'https' ? 443 : 80;
+  final hostFmt = first.host.contains(':') ? '[${first.host}]' : first.host;
+  final origin =
+      '${first.scheme}://$hostFmt${first.port == defPort ? '' : ':${first.port}'}';
+  final resolved = <String>[];
+  final otherHosts = <String>[];
+  for (var i = 0; i < entries.length; i++) {
+    final entry = entries[i];
+    final full = i > 0 && entry.startsWith('/') ? '$origin$entry' : entry;
+    final u = parseUrl(full);
+    if (u.scheme != first.scheme || u.port != first.port) {
+      throw FormatException(
+        '第 ${i + 1} 个链接的协议或端口与第 1 个不同（${u.scheme}://${u.host}:${u.port} vs '
+        '${first.scheme}://${first.host}:${first.port}），无法复用同一条 TCP 连接',
+      );
+    }
+    if (u.host.toLowerCase() != first.host.toLowerCase() &&
+        !otherHosts.contains(u.host)) {
+      otherHosts.add(u.host);
+    }
+    resolved.add(full);
+  }
+  return (
+    urls: resolved,
+    scheme: first.scheme,
+    host: first.host,
+    port: first.port,
+    otherHosts: otherHosts,
+  );
+}
+
+class ReuseRowData {
+  ReuseRowData(this.idx, this.round, this.url);
+  final int idx;
+  final int round;
+  final String url;
+  String status = '等待中';
+  String code = '-';
+  String ttfb = '-';
+  String duration = '-';
+  String bodySize = '0B';
+  int bodyBytes = 0;
+  String speed = '-';
+  String savedFile = '';
+  String error = '';
+
+  ReuseRowData copy() => ReuseRowData(idx, round, url)
+    ..status = status
+    ..code = code
+    ..ttfb = ttfb
+    ..duration = duration
+    ..bodySize = bodySize
+    ..bodyBytes = bodyBytes
+    ..speed = speed
+    ..savedFile = savedFile
+    ..error = error;
+
+  List<String> toCsv() => [
+    '$idx',
+    '$round',
+    url,
+    status,
+    code,
+    ttfb,
+    duration,
+    bodySize,
+    speed,
+    savedFile,
+    error,
+  ];
+
+  static const csvHeader = [
+    '#',
+    '轮次',
+    'URL',
+    '状态',
+    '状态码',
+    'TTFB',
+    '耗时',
+    '正文大小',
+    '速度',
+    '保存路径',
+    '错误',
+  ];
+}
+
+class ReuseConnInfo {
+  ReuseConnInfo({
+    required this.cid,
+    required this.target,
+    required this.status,
+    required this.total,
+    this.localPort,
+    this.remoteEndpoint,
+    this.dns = '-',
+    this.tcp = '-',
+    this.proxy = '-',
+    this.tls = '-',
+    this.done = 0,
+    this.tx = '0B',
+    this.rx = '0B',
+    this.uptime = 0,
+    this.idle = 0,
+    this.error = '',
+  });
+  final int cid;
+  final String target;
+  final int? localPort;
+  final String? remoteEndpoint;
+  final String status;
+  final String dns, tcp, proxy, tls;
+  final int done, total;
+  final String tx, rx;
+  final double uptime, idle;
+  final String error;
+}
+
+/// Sends multiple resource URLs sequentially over a single kept-alive TCP/TLS connection.
+class ReuseRunner {
+  ReuseRunner(
+    this.urls,
+    this.job,
+    this.proxy,
+    this.sink, {
+    this.rounds = 1,
+    this.holdForever = false,
+    this.closeOnLast = false,
+    this.bindRange,
+    this.saveDir,
+    this.noTls = false,
+  });
+
+  final List<String> urls;
+  final HttpJob job;
+  final ProxyConfig proxy;
+  final EventSink sink;
+  final int rounds;
+  final bool holdForever;
+  final bool closeOnLast;
+  final (int, int)? bindRange;
+  final String? saveDir;
+  final bool noTls;
+
+  TcpSession? session;
+  final List<ReuseRowData> rows = [];
+  bool running = false;
+  bool _stop = false;
+  Timer? _ticker;
+  Map<String, Object?>? summary;
+  final Completer<void> _done = Completer<void>();
+  Future<void> get done => _done.future;
+
+  int get totalRequests => urls.length * (rounds < 1 ? 1 : rounds);
+
+  void start() {
+    running = true;
+    _run();
+  }
+
+  void cancel() {
+    _stop = true;
+    _ticker?.cancel();
+    _ticker = null;
+    session?.close();
+  }
+
+  void _emitRow(ReuseRowData r) {
+    sink(Ev(session?.cid ?? 0, 'reuse_row', '', r.copy()));
+  }
+
+  void _emitConn(TcpSession s, String target, String status) {
+    final st = s.stats;
+    String f(String k) => st.containsKey(k) ? ms(st[k]!) : '-';
+    final live = s.t0 > 0 ? s.passive() : (state: status, up: 0.0, idle: 0.0, open: false);
+    sink(
+      Ev(
+        s.cid,
+        'reuse_conn',
+        '',
+        ReuseConnInfo(
+          cid: s.cid,
+          target: target,
+          localPort: s.localPort,
+          remoteEndpoint: s.remoteEndpoint,
+          status: status,
+          dns: f('dns'),
+          tcp: f('tcp'),
+          proxy: f('proxy'),
+          tls: f('tls'),
+          done: s.ok,
+          total: rows.length,
+          tx: fmtSize(s.txBytes),
+          rx: fmtSize(s.rxBytes),
+          uptime: live.up,
+          idle: live.idle,
+          error: s.error ?? '',
+        ),
+      ),
+    );
+  }
+
+  void _startTicker(TcpSession s, String target) {
+    _ticker = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (s.state != 'established') return;
+      final live = s.passive();
+      _emitConn(s, target, live.state);
+    });
+  }
+
+  Future<void> _run() async {
+    final t0 = now();
+    final safeRounds = rounds < 1 ? 1 : rounds;
+    final plan = <({int round, String url, String host, int port, String scheme, String path})>[];
+    final ttfbs = <double>[];
+    var connStatus = '失败';
+    TcpSession? s;
+    var target = '';
+    try {
+      final resolved = resolveReuseUrls(urls);
+      final parsed = [for (final u in resolved.urls) parseUrl(u)];
+      target =
+          '${resolved.scheme}://${resolved.host}:${resolved.port}';
+      var idx = 0;
+      for (var r = 1; r <= safeRounds; r++) {
+        for (var j = 0; j < resolved.urls.length; j++) {
+          idx++;
+          final u = parsed[j];
+          plan.add((
+            round: r,
+            url: resolved.urls[j],
+            host: u.host,
+            port: u.port,
+            scheme: u.scheme,
+            path: u.path,
+          ));
+          rows.add(ReuseRowData(idx, r, resolved.urls[j]));
+        }
+      }
+      final seenNames = <String>{};
+      var hasDuplicateNames = false;
+      for (final item in plan) {
+        final name = targetName(item.path).toLowerCase();
+        if (!seenNames.add(name)) {
+          hasDuplicateNames = true;
+          break;
+        }
+      }
+      s = TcpSession(
+        resolved.host,
+        resolved.port,
+        proxy,
+        sink,
+        timeout: job.timeout,
+        connectTimeout: job.connectTimeout,
+        nodelay: job.nodelay,
+        useTls: resolved.scheme == 'https' && !noTls,
+        verbose: true,
+        bindRange: bindRange,
+        verifyCerts: job.verifyCerts,
+      );
+      session = s;
+      if (saveDir != null) {
+        s.setSave(saveDir, unique: hasDuplicateNames);
+      }
+      for (final row in rows) {
+        _emitRow(row);
+      }
+      if (noTls && resolved.scheme == 'https') {
+        s.emit('info', '不做 TLS 握手：TCP 握手后直接发送明文请求（$target）');
+      }
+      _emitConn(s, target, '连接中');
+      _startTicker(s, target);
+      if (!await s.connect()) {
+        connStatus = _stop ? '已取消' : '失败';
+        final why = _stop ? '已取消' : (s.error ?? '建连失败');
+        for (final row in rows) {
+          row
+            ..status = _stop ? '已取消' : '失败'
+            ..error = why;
+          _emitRow(row);
+        }
+        return;
+      }
+      _emitConn(s, target, '已建立');
+
+      ReuseRowData? activeRow;
+      double activeStart = 0;
+      s.onProgress = (sess) {
+        final row = activeRow;
+        if (row == null) return;
+        final cur = sess.parser.cur;
+        if (cur != null) {
+          final el = now() - cur.tHead;
+          row
+            ..status = '接收中'
+            ..code = cur.code > 0 ? '${cur.code}' : row.code
+            ..ttfb = sess.lastTtfb != null ? ms(sess.lastTtfb!) : row.ttfb
+            ..duration = ms(now() - activeStart)
+            ..bodyBytes = cur.bodyLen
+            ..bodySize = fmtSize(cur.bodyLen)
+            ..speed = cur.bodyLen > 0 ? fmtSpeed(cur.bodyLen, el) : '-';
+          _emitRow(row);
+        }
+        _emitConn(sess, target, '传输中');
+      };
+
+      var ok = 0;
+      for (var i = 0; i < plan.length; i++) {
+        final item = plan[i];
+        final row = rows[i];
+        final isLast = i == plan.length - 1;
+        if (_stop) {
+          for (var k = i; k < rows.length; k++) {
+            rows[k]
+              ..status = '已取消'
+              ..error = '已取消';
+            _emitRow(rows[k]);
+          }
+          break;
+        }
+        if (s.state != 'established') {
+          const why = '对端已关闭连接，无法继续复用';
+          s.emit('err', '请求 #${i + 1} (${item.path}) 无法发送: $why');
+          s.error ??= '请求 #${i + 1} $why';
+          row
+            ..status = '失败'
+            ..error = why;
+          _emitRow(row);
+          for (var k = i + 1; k < rows.length; k++) {
+            rows[k]
+              ..status = '跳过'
+              ..error = '前置连接已断开';
+            _emitRow(rows[k]);
+          }
+          break;
+        }
+
+        activeRow = row;
+        activeStart = now();
+        row.status = '发送中';
+        _emitRow(row);
+        _emitConn(s, target, '传输中');
+
+        final keepAliveHeader =
+            !isLast || !closeOnLast || holdForever || job.hold > 0;
+        final parts = buildHttpRequest(
+          job.method,
+          item.host,
+          item.port,
+          item.path,
+          extraHeaders: job.headers,
+          keepAlive: keepAliveHeader,
+          scheme: item.scheme,
+          body: job.body,
+        );
+        s.expectResponse(job.method, item.path);
+        var sent = true;
+        if (job.splitSend) {
+          const labels = ['TX 请求行', 'TX 请求头', 'TX 空行', 'TX Body'];
+          for (var k = 0; k < parts.length; k++) {
+            if (parts[k].isEmpty) continue;
+            if (!await s.send(parts[k], label: '${labels[k]} #${i + 1}')) {
+              sent = false;
+              break;
+            }
+            if (job.splitDelay > 0) await _sleep(job.splitDelay, () => _stop);
+          }
+        } else {
+          final all = [for (final p in parts) ...p];
+          sent = await s.send(
+            Uint8List.fromList(all),
+            label: 'TX HTTP 请求 #${i + 1} ${item.path}',
+          );
+        }
+        if (!sent) {
+          final why = _stop ? '已取消' : '发送失败（连接已断开）';
+          if (!_stop) s.error ??= '请求 #${i + 1} $why';
+          row
+            ..status = _stop ? '已取消' : '失败'
+            ..duration = ms(now() - activeStart)
+            ..error = why;
+          _emitRow(row);
+          for (var k = i + 1; k < rows.length; k++) {
+            rows[k]
+              ..status = _stop ? '已取消' : '跳过'
+              ..error = _stop ? '已取消' : '前置连接已断开';
+            _emitRow(rows[k]);
+          }
+          break;
+        }
+
+        final got = await s.waitResponses(i + 1, job.timeout);
+        activeRow = null;
+        if (got) {
+          final resp = s.parser.done[i];
+          final reqTtfb = s.lastTtfb;
+          if (reqTtfb != null) ttfbs.add(reqTtfb);
+          final dur = resp.tEnd - activeStart;
+          final bodyDur = resp.tEnd - resp.tHead;
+          ok++;
+          s.ok = ok;
+          row
+            ..status = resp.saveFailed ? '保存失败' : '完成'
+            ..code = '${resp.code}'
+            ..ttfb = reqTtfb != null ? ms(reqTtfb) : '-'
+            ..duration = ms(dur > 0 ? dur : 0)
+            ..bodyBytes = resp.bodyLen
+            ..bodySize = fmtSize(resp.bodyLen)
+            ..speed = resp.bodyLen > 0
+                ? fmtSpeed(resp.bodyLen, bodyDur > 0 ? bodyDur : dur)
+                : '-'
+            ..savedFile = resp.saveFailed ? '' : (resp.file ?? '')
+            ..error = resp.saveFailed ? '写盘失败' : '';
+          _emitRow(row);
+          _emitConn(s, target, '已建立');
+          final peerClose =
+              (resp.headers['connection'] ?? '').toLowerCase().contains(
+                'close',
+              );
+          if (peerClose && !isLast) {
+            s.emit('info', '响应 #${i + 1} 返回 Connection: close，对端可能会关闭连接');
+          }
+        } else {
+          final why = _stop
+              ? '已取消'
+              : (s.state != 'established'
+                    ? '连接已断开'
+                    : '${job.timeout}s 内未收到任何数据(回包超时)');
+          if (!_stop) {
+            s.emit('err', '请求 #${i + 1} (${item.path}) 未完成: $why');
+            s.error ??= '请求 #${i + 1} $why';
+          }
+          row
+            ..status = _stop ? '已取消' : '失败'
+            ..duration = ms(now() - activeStart)
+            ..error = why;
+          _emitRow(row);
+          for (var k = i + 1; k < rows.length; k++) {
+            rows[k]
+              ..status = _stop ? '已取消' : '跳过'
+              ..error = _stop ? '已取消' : '前置请求未完成';
+            _emitRow(rows[k]);
+          }
+          break;
+        }
+
+        if (job.interval > 0 && !isLast) {
+          s.holding = true;
+          _emitConn(s, target, '保持中');
+          await _sleep(job.interval, () => _stop || s!.state != 'established');
+          s.holding = false;
+        }
+      }
+
+      activeRow = null;
+      s.tRequestsDone = now();
+      var peerClosed = false;
+      final allOk = s.ok == plan.length;
+      final hold = holdForever ? double.infinity : job.hold;
+      if (s.state == 'established' && allOk && !_stop && hold > 0) {
+        s.emit('info', hold.isFinite ? '保持连接 ${hold}s' : '保持连接，直到停止或对端关闭');
+        s.holding = true;
+        _emitConn(s, target, '保持中');
+        await _sleep(hold, () => _stop || s!.state != 'established');
+        s.holding = false;
+        peerClosed = s.state == 'closed' && !_stop;
+      }
+
+      final want = plan.length;
+      connStatus = peerClosed
+          ? '对端断开'
+          : (_stop && s.ok < want
+                ? '已取消'
+                : (s.ok == want
+                      ? (s.saveErrors > 0 ? '保存失败' : '完成')
+                      : (s.ok > 0 ? '部分' : '失败')));
+    } catch (e) {
+      connStatus = '失败';
+      if (s != null) {
+        s.error ??= '$e';
+      }
+      sink(Ev(s?.cid ?? 0, 'err', '连接复用测试异常: $e'));
+    } finally {
+      _ticker?.cancel();
+      _ticker = null;
+      if (s != null) {
+        s.onProgress = null;
+        if (s.state == 'established' || s.state == 'connecting') s.close();
+        await s.flushFiles();
+        if (s.saveErrors > 0 && connStatus == '完成') connStatus = '保存失败';
+        _emitConn(s, target, connStatus);
+      }
+      summary = _summarize(now() - t0, s, ttfbs, target);
+      running = false;
+      sink(Ev(s?.cid ?? 0, 'done', summary!['text'] as String, summary));
+      _done.complete();
+    }
+  }
+
+  Map<String, Object?> _summarize(
+    double wall,
+    TcpSession? s,
+    List<double> ttfbs,
+    String target,
+  ) {
+    final total = rows.length;
+    final ok = s?.ok ?? 0;
+    final body = s?.bodyBytes ?? 0;
+    final xfer = (s != null && s.t0 > 0 && s.tRequestsDone > 0)
+        ? s.tRequestsDone - s.t0
+        : wall;
+    final tcp = s?.stats['tcp'];
+    final tls = s?.stats['tls'];
+    final prx = s?.stats['proxy'];
+    final avgTtfb = ttfbs.isEmpty
+        ? null
+        : ttfbs.reduce((a, b) => a + b) / ttfbs.length;
+    final saveErrors = s?.saveErrors ?? 0;
+    final lines = [
+      '连接复用完成：单条连接 (#${s?.cid ?? 0}) 发送 $ok/$total 个请求，总耗时 ${ms(wall)}',
+      '    目标    : $target${s?.localPort != null ? ' (本地端口 ${s!.localPort} -> ${s.remoteEndpoint ?? '-'})' : ''}',
+      '    TCP 握手: ${tcp != null ? ms(tcp) : '-'}${prx != null ? '，代理握手: ${ms(prx)}' : ''}${tls != null ? '，TLS 握手: ${ms(tls)}' : ''}',
+      '    TTFB    : ${ttfbs.isEmpty ? '-' : ttfbs.map(ms).join(' / ')}${avgTtfb != null && ttfbs.length > 1 ? ' (avg=${ms(avgTtfb)})' : ''}',
+      '    正文合计 ${fmtSize(body)}，整体吞吐 ${fmtSpeed(body, xfer)}'
+          '${xfer < wall - 0.5 ? '（传输 ${ms(xfer)}，其余为 keep-alive 保持时间）' : ''}',
+    ];
+    if (saveErrors > 0) {
+      lines.add('    保存失败 $saveErrors 次（HTTP 收包成功与写盘结果分别统计）');
+    }
+    if (s?.error != null) {
+      lines.add('    错误: ${s!.error}');
+    }
+    return {
+      'text': lines.join('\n'),
+      'total': total,
+      'ok': ok,
+      'stopped': _stop,
+      'saveErrors': saveErrors,
+      'wall': wall,
+      'body': body,
+      'cid': s?.cid ?? 0,
+      'localPort': s?.localPort,
+      'tcp': tcp,
+      'tls': tls,
+      'short':
+          '单连接 $ok/$total 成功，TCP=${tcp != null ? ms(tcp) : '-'}'
+          '${tls != null ? '，TLS=${ms(tls)}' : ''}，正文 ${fmtSize(body)}，吞吐 ${fmtSpeed(body, xfer)}',
+    };
+  }
+}

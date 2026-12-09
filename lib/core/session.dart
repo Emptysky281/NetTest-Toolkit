@@ -94,6 +94,9 @@ class TcpSession implements HandshakeIO {
   final parser = HttpResponseParser();
   final Map<String, double> stats = {};
   String? error;
+  int? localPort;
+  String? remoteEndpoint;
+  double? lastTtfb;
   int txBytes = 0, rxBytes = 0, ok = 0;
   int rowIdx = 0; // table row this session belongs to (set by the runner)
   bool holding = false; // inside the post-request keep-alive hold window
@@ -231,7 +234,11 @@ class TcpSession implements HandshakeIO {
       _applyUserTimeout(s);
       var local = '';
       try {
+        localPort = s.port;
         local = ' 本地端口 ${s.port}';
+      } catch (_) {}
+      try {
+        remoteEndpoint = '${s.remoteAddress.address}:$dstPort';
       } catch (_) {}
       emit(
         'state',
@@ -568,8 +575,10 @@ class TcpSession implements HandshakeIO {
     final t = now();
     if (_awaitRx && tLastTx != null) {
       _awaitRx = false;
-      stats.putIfAbsent('ttfb', () => t - tLastTx!);
-      emit('info', '首字节 TTFB ${ms(t - tLastTx!)}');
+      final ttfb = t - tLastTx!;
+      lastTtfb = ttfb;
+      stats.putIfAbsent('ttfb', () => ttfb);
+      emit('info', '首字节 TTFB ${ms(ttfb)}');
     }
     rxBytes += data.length;
     tLastRx = t;
@@ -858,6 +867,7 @@ class TcpSession implements HandshakeIO {
     if (!await _rawWrite(wire)) return false;
     txBytes += wire.length;
     tLastTx = now();
+    lastTtfb = null;
     _awaitRx = true;
     emit('tx', '$label ${wire.length}B', data: data);
     if (tlsId != null && raw && txView != null) {

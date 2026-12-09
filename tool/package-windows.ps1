@@ -31,8 +31,11 @@ try {
     if (Test-Path -LiteralPath (Join-Path $release 'nettest.instance.json')) {
         throw 'Do not package a child-instance bundle as the main release'
     }
+    # Built from code points: Windows PowerShell 5.1 reads this BOM-less file in the
+    # ANSI code page (e.g. GBK), which would corrupt a literal Chinese file name.
+    $notesName = (-join [char[]](0x4F7F, 0x7528, 0x8BF4, 0x660E)) + '.md'
     $documents = @{
-        '使用说明.md' = (Join-Path $root "docs\releases\$ReleaseDate.md")
+        $notesName = (Join-Path $root "docs\releases\$ReleaseDate.md")
         'CHANGELOG.md' = (Join-Path $root 'CHANGELOG.md')
         'THIRD_PARTY_NOTICES.md' = (Join-Path $root 'THIRD_PARTY_NOTICES.md')
         'OPENSSL_README.txt' = (Join-Path $root 'windows\openssl\README.txt')
@@ -63,6 +66,11 @@ try {
             finally { $stream.Dispose(); $sha.Dispose() }
             $expected = (Get-FileHash -LiteralPath (Join-Path $release $name) -Algorithm SHA256).Hash
             if ($actual -ne $expected) { throw "Runtime differs in ZIP: $name" }
+        }
+        foreach ($name in $documents.Keys) {
+            if ($null -eq ($zip.Entries | Where-Object { $_.FullName -ceq $name } | Select-Object -First 1)) {
+                throw "Missing ZIP document entry: $name"
+            }
         }
     }
     finally { $zip.Dispose() }

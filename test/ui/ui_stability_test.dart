@@ -47,15 +47,15 @@ void main() {
       try {
         expect(
           find.textContaining('本页目标地址独立设置，不影响其他页面', skipOffstage: false),
-          findsNWidgets(3),
+          findsNWidgets(4),
         );
         expect(
           find.textContaining('右侧箭头可选共用 URL 历史', skipOffstage: false),
-          findsNWidgets(3),
+          findsNWidgets(4),
         );
         expect(
           find.textContaining('出站方式：direct（可在「设置」页修改）', skipOffstage: false),
-          findsNWidgets(3),
+          findsNWidgets(4),
         );
         final input = find.descendant(
           of: find.byType(SinglePage),
@@ -158,7 +158,7 @@ void main() {
   ) async {
     final st = await _mount(tester, size: const Size(390, 844));
     try {
-      for (final label in ['多连接', '分阶段', '单连接']) {
+      for (final label in ['多连接', '连接复用', '分阶段', '单连接']) {
         await tester.tap(
           find.descendant(
             of: find.byType(NavigationBar),

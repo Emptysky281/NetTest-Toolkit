@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../core/runner.dart';
 import 'app_state.dart';
 import 'widgets.dart';
 
@@ -88,6 +89,12 @@ class SinglePage extends StatelessWidget {
   Widget build(BuildContext context) => SplitPage(
     st: st,
     logSrc: LogSrc.single,
+    summary: () => [
+      '${st.single.method} ${_urlOrHint(st.single.url)}',
+      if (st.single.requests > 1) '每连接 ${st.single.requests} 个请求',
+      if (st.single.keepAlive) 'keep-alive',
+      if (st.sNoTls) '不做 TLS',
+    ].join(' · '),
     top: Padding(
       padding: const EdgeInsets.all(12),
       child: Column(
@@ -177,6 +184,14 @@ class _MultiPageState extends State<MultiPage> {
       logSrc: LogSrc.multi,
       // phone: keep most of the height for the connection list; desktop: show all options without scrolling
       maxFraction: MediaQuery.sizeOf(context).width >= 800 ? 0.48 : 0.32,
+      summary: () => [
+        '${st.multi.method} ${st.mSameUrl ? _urlOrHint(st.multi.url) : '每条连接单独设置 URL'}',
+        '${st.mCount} 个连接',
+        '并发 ${st.mConc}',
+        if (st.multi.requests > 1) '每连接 ${st.multi.requests} 个请求',
+        if (st.multi.keepAlive) 'keep-alive',
+        if (st.mNoTls) '不做 TLS',
+      ].join(' · '),
       top: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
@@ -262,16 +277,67 @@ class _MultiPageState extends State<MultiPage> {
               ),
             ]),
             if (st.lastSummary != null) ...[
-              const SizedBox(height: 6),
-              SelectableText(
-                st.lastSummary!['text'] as String,
-                style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
-              ),
+              const SizedBox(height: 4),
+              RunSummary(st.lastSummary!),
             ],
           ],
         ),
       ),
       middle: _Rows(st),
+    );
+  }
+}
+
+String _urlOrHint(String url) => url.trim().isEmpty ? '（未填写 URL）' : url.trim();
+
+/// The last run's result: one line by default, the full summary on request,
+/// so it does not push the connection list down.
+class RunSummary extends StatefulWidget {
+  const RunSummary(this.summary, {super.key});
+  final Map<String, Object?> summary;
+  @override
+  State<RunSummary> createState() => _RunSummaryState();
+}
+
+class _RunSummaryState extends State<RunSummary> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    const mono = TextStyle(fontSize: 11.5, fontFamily: 'monospace');
+    final text = widget.summary['text'] as String? ?? '';
+    final short =
+        widget.summary['short'] as String? ?? text.split('\n').first;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Text('上次结果：', style: TextStyle(fontSize: 12)),
+            Expanded(
+              child: Text(
+                short,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: mono,
+              ),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                textStyle: const TextStyle(fontSize: 12),
+              ),
+              onPressed: () => setState(() => _open = !_open),
+              child: Text(_open ? '收起汇总' : '完整汇总'),
+            ),
+          ],
+        ),
+        if (_open)
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 160),
+            child: SingleChildScrollView(child: SelectableText(text, style: mono)),
+          ),
+      ],
     );
   }
 }
@@ -417,7 +483,10 @@ String fmtMs(double secs) {
   return '${(secs ~/ 60)}m${(secs % 60).toStringAsFixed(0)}s';
 }
 
-class _Rows extends StatelessWidget {
+/// The 多连接 connection list (between the actions and the log). Follows the
+/// newest connection while rows are added; scrolling away pauses following
+/// until the user returns to the end or clicks 回到最新.
+class _Rows extends StatefulWidget {
   const _Rows(this.st);
   final AppState st;
   static const _colors = {
@@ -430,93 +499,251 @@ class _Rows extends StatelessWidget {
     '保持中': Colors.teal,
     '对端断开': Colors.deepOrange,
   };
+
+  /// Header order: in progress first, then results.
+  static const _order = [
+    '连接中',
+    '已建立',
+    '传输中',
+    '接收中',
+    '保持中',
+    '完成',
+    '部分',
+    '无响应',
+    '失败',
+    '保存失败',
+    '对端断开',
+    '已取消',
+  ];
+
+  @override
+  State<_Rows> createState() => _RowsState();
+}
+
+class _RowsState extends State<_Rows> {
+  // No PageStorage restore: a new run starts from its own first row.
+  final _sc = ScrollController(keepScrollOffset: false);
+
+  /// 跟随最新 checkbox (the user's choice).
+  bool _auto = true;
+
+  /// The user scrolled away from the newest row.
+  bool _paused = false;
+  bool _dragging = false, _jumping = false, _queued = false;
+  bool get _following => _auto && !_paused;
+
+  @override
+  void dispose() {
+    _sc.dispose();
+    super.dispose();
+  }
+
+  bool _onScroll(ScrollNotification n) {
+    if (_jumping || n.depth != 0 || n.metrics.axis != Axis.vertical) {
+      return false;
+    }
+    if (n is ScrollStartNotification && n.dragDetails != null) {
+      _dragging = true;
+    } else if (n is ScrollEndNotification) {
+      _dragging = false;
+      final paused = n.metrics.extentAfter > 16;
+      if (paused != _paused) setState(() => _paused = paused);
+    }
+    return false;
+  }
+
+  void _scheduleFollow() {
+    if (_queued || !_following) return;
+    _queued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _queued = false;
+      _toEnd(4);
+    });
+  }
+
+  void _toEnd(int tries) {
+    if (!mounted || !_following || _dragging || !_sc.hasClients) return;
+    final p = _sc.position;
+    // Also when past the end: a jump to an estimated end can overshoot once
+    // the last rows are measured; snap instead of letting it spring back.
+    if ((p.maxScrollExtent - p.pixels).abs() < 0.5) return;
+    _jumping = true;
+    try {
+      _sc.jumpTo(p.maxScrollExtent);
+    } finally {
+      _jumping = false;
+    }
+    // Rows are built lazily, so the end can still move once the last rows are
+    // measured; check again after the next layout.
+    if (tries > 1) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _toEnd(tries - 1));
+    }
+  }
+
+  void _resume() {
+    setState(() {
+      _auto = true;
+      _paused = false;
+    });
+    _scheduleFollow();
+  }
+
+  Widget _header(Map<int, RowData> rows) {
+    final st = widget.st;
+    final counts = <String, int>{};
+    for (final r in rows.values) {
+      counts[r.status] = (counts[r.status] ?? 0) + 1;
+    }
+    final names = [
+      for (final s in _Rows._order)
+        if (counts.containsKey(s)) s,
+      for (final s in counts.keys)
+        if (!_Rows._order.contains(s)) s,
+    ];
+    final planned = st.multiRunner?.count ?? st.mCount;
+    const small = TextStyle(fontSize: 12);
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
+        child: Row(
+          children: [
+            Expanded(
+              child: Wrap(
+                spacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '连接 ${rows.length}/$planned',
+                    style: small.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  for (final s in names)
+                    Text(
+                      '$s ${counts[s]}',
+                      style: small.copyWith(
+                        color: _Rows._colors[s] ?? Colors.blueGrey,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (_auto && _paused)
+              TextButton.icon(
+                onPressed: _resume,
+                icon: const Icon(Icons.vertical_align_bottom, size: 16),
+                label: const Text('回到最新', style: small),
+              ),
+            Tooltip(
+              message: '新连接出现时自动滚动到列表底部；手动上翻时暂停，滚回底部后继续',
+              child: Check('跟随最新', _auto, (v) {
+                if (v) {
+                  _resume();
+                } else {
+                  setState(() => _auto = false);
+                }
+              }),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
-    valueListenable: st.rowsVersion,
+    valueListenable: widget.st.rowsVersion,
     builder: (c, _, _) {
+      final st = widget.st;
       final keys = st.rows.keys.toList()..sort();
       if (keys.isEmpty) {
+        // A new run starts following again even if the last one was paused.
+        _paused = false;
+        _dragging = false;
         return const Center(
           child: Text('连接列表', style: TextStyle(color: Colors.black38)),
         );
       }
-      return ListView.separated(
-        itemCount: keys.length,
-        separatorBuilder: (_, _) => const Divider(height: 1),
-        itemBuilder: (c, i) {
-          final r = st.rows[keys[i]]!;
-          return Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Text(
-                      '#${r.idx}',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      r.status,
-                      style: TextStyle(
-                        color: _colors[r.status] ?? Colors.blueGrey,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '状态码 ${r.codes}  成功 ${r.ok}',
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                    const Spacer(),
-                    Text(
-                      'conn ${r.cid}',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: Colors.black45,
-                      ),
-                    ),
-                  ],
-                ),
-                if (!st.mSameUrl || r.url != st.multi.url.trim())
-                  Text(
-                    r.url,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: Colors.indigo,
-                    ),
-                  ),
-                Text(
-                  'DNS ${r.dns}  TCP ${r.tcp}  代理 ${r.proxy}  TTFB ${r.ttfb}  ↑${r.tx} ↓${r.rx}  ${r.speed}',
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontFamily: 'monospace',
-                  ),
-                ),
-                if (r.status == '保持中' ||
-                    r.status == '已建立' ||
-                    r.status == '接收中' ||
-                    r.status == '对端断开')
-                  Text(
-                    r.status == '对端断开'
-                        ? '存活 ${fmtMs(r.uptime)} 后被服务器关闭（最后空闲 ${fmtMs(r.idle)}）'
-                        : '持续 ${fmtMs(r.uptime)}   空闲 ${fmtMs(r.idle)}   (被动读取，未发包)',
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: Colors.blueGrey,
-                    ),
-                  ),
-                if (r.error.isNotEmpty)
-                  Text(
-                    r.error,
-                    style: const TextStyle(fontSize: 11.5, color: Colors.red),
-                  ),
-              ],
+      _scheduleFollow();
+      return Column(
+        children: [
+          _header(st.rows),
+          const Divider(height: 1),
+          Expanded(
+            child: NotificationListener<ScrollNotification>(
+              onNotification: _onScroll,
+              child: ListView.separated(
+                key: const ValueKey('multi-rows'),
+                controller: _sc,
+                itemCount: keys.length,
+                separatorBuilder: (_, _) => const Divider(height: 1),
+                itemBuilder: (c, i) => _row(st.rows[keys[i]]!),
+              ),
             ),
-          );
-        },
+          ),
+        ],
       );
     },
   );
+
+  Widget _row(RowData r) {
+    final st = widget.st;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                '#${r.idx}',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                r.status,
+                style: TextStyle(
+                  color: _Rows._colors[r.status] ?? Colors.blueGrey,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '状态码 ${r.codes}  成功 ${r.ok}',
+                style: const TextStyle(fontSize: 12),
+              ),
+              const Spacer(),
+              Text(
+                'conn ${r.cid}',
+                style: const TextStyle(fontSize: 11, color: Colors.black45),
+              ),
+            ],
+          ),
+          if (!st.mSameUrl || r.url != st.multi.url.trim())
+            Text(
+              r.url,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 11.5, color: Colors.indigo),
+            ),
+          Text(
+            'DNS ${r.dns}  TCP ${r.tcp}  代理 ${r.proxy}  TTFB ${r.ttfb}  ↑${r.tx} ↓${r.rx}  ${r.speed}',
+            style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+          ),
+          if (r.status == '保持中' ||
+              r.status == '已建立' ||
+              r.status == '接收中' ||
+              r.status == '对端断开')
+            Text(
+              r.status == '对端断开'
+                  ? '存活 ${fmtMs(r.uptime)} 后被服务器关闭（最后空闲 ${fmtMs(r.idle)}）'
+                  : '持续 ${fmtMs(r.uptime)}   空闲 ${fmtMs(r.idle)}   (被动读取，未发包)',
+              style: const TextStyle(fontSize: 11, color: Colors.blueGrey),
+            ),
+          if (r.error.isNotEmpty)
+            Text(
+              r.error,
+              style: const TextStyle(fontSize: 11.5, color: Colors.red),
+            ),
+        ],
+      ),
+    );
+  }
 }

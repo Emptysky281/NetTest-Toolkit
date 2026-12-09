@@ -5,15 +5,16 @@
 | 目录 | 测试文件/用途 | 环境要求 |
 |---|---|---|
 | `core/` | `download_stability_test.dart`：并发下载、异步写盘、截断响应和本地 TLS | 本地回环网络；手动 TLS 需平台引擎 |
-| `core/` | `instance_test.dart`：进程名、运行文件复制、profile 隔离与失败清理 | Windows；进程启动使用测试替身 |
+| `core/` | `instance_test.dart`：进程名、运行文件复制、profile 隔离、失败清理与已关闭实例清理 | Windows；进程启动多数使用测试替身，运行中判定用例会启动系统 `PING.EXE` 的副本 |
+| `core/` | `reuse_runner_test.dart`：连接复用 URL 校验、单连接顺序请求多资源与保存、对端中途断开 | 本地回环网络和临时目录 |
 | `core/` | `stability_test.dart`：取消、DNS 候选、并发、非法地址和状态稳定性 | 本地回环网络和临时目录 |
 | `state/` | `prefs_test.dart`：设置持久化、兼容迁移、历史、日志和代理字符串解析 | 宿主 Flutter 测试环境 |
-| `ui/` | `instance_ui_test.dart`、`log_pages_test.dart`、`log_scroll_test.dart`、`pages_independent_test.dart`、`ui_stability_test.dart` | Flutter widget 测试，不要求实际弹出应用窗口 |
+| `ui/` | `instance_ui_test.dart`、`log_pages_test.dart`、`log_scroll_test.dart`、`multi_rows_test.dart`、`pages_independent_test.dart`、`reuse_page_test.dart`、`split_page_test.dart`、`ui_stability_test.dart` | Flutter widget 测试，不要求实际弹出应用窗口 |
 | `external/` | `core_test.dart`：运行包含公网目标、证书站点和较长等待的完整核心套件 | 可达的公网环境、相关平台 TLS 引擎 |
 | `support/` | `mock_servers.dart`、`suite.dart`：共用 HTTP/代理模拟服务和检查套件 | 被宿主测试与设备集成测试引用，本身不是独立测试入口 |
 | `fixtures/` | 本地自签名 TLS 证书及公开测试私钥 | 仅限测试，不导入系统信任库 |
 
-`core/stability_test.dart` 也覆盖 AppState 与网络层之间的交互，并非只有纯协议单元测试。默认本地回归包含 9 个测试文件；其中 Windows 多开场景不代表 Android 功能验证。
+`core/stability_test.dart` 也覆盖 AppState 与网络层之间的交互，并非只有纯协议单元测试。默认本地回归包含 13 个测试文件；其中 Windows 多开场景不代表 Android 功能验证。
 
 ## 运行本地回归（推荐）
 
@@ -64,6 +65,8 @@ flutter devices
 flutter test integration_test/app_test.dart -d <设备ID>
 # 黑洞/半关闭诊断，耗时可能较长：
 flutter test integration_test/bh_test.dart -d <设备ID>
+# Windows 桌面真实窗口：多连接连接列表跟随（会短暂打开一个 NetTest 窗口）
+flutter test integration_test/multi_list_test.dart -d windows
 ```
 
 `app_test.dart` 通过相对路径引用 `test/support/suite.dart`，并在设备上启用手动 TLS 检查；它还会访问公网。`bh_test.dart` 用于观察黑洞连接的拆除行为，不属于默认快速回归。

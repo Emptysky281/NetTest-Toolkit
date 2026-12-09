@@ -246,33 +246,122 @@ void main() {
     final st = AppState(settingsDir: dir.path);
     st.sinkFor(LogSrc.single)(Ev(1, 'state', 'single-1'));
     st.sinkFor(LogSrc.multi)(Ev(2, 'state', 'multi-1'));
+    st.sinkFor(LogSrc.reuse)(Ev(4, 'state', 'reuse-1'));
     st.note('global note');
     st.sinkFor(LogSrc.step)(Ev(3, 'state', 'step-1'));
     st.note('single note', LogSrc.single);
     await Future<void>.delayed(const Duration(milliseconds: 250)); // the 100 ms flush timer
     List<String> msgs(List<LogItem> l) => [for (final x in l) x.e.msg];
-    expect(msgs(st.logsFor(null)), ['single-1', 'multi-1', 'global note', 'step-1', 'single note']);
+    expect(msgs(st.logsFor(null)), ['single-1', 'multi-1', 'reuse-1', 'global note', 'step-1', 'single note']);
     expect(msgs(st.logsFor(LogSrc.single)), ['single-1', 'single note']);
     expect(msgs(st.logsFor(LogSrc.multi)), ['multi-1']);
+    expect(msgs(st.logsFor(LogSrc.reuse)), ['reuse-1']);
     expect(msgs(st.logsFor(LogSrc.step)), ['step-1']);
     st.clearLog();
-    expect([for (final s in [null, ...LogSrc.values]) st.logsFor(s).length], [0, 0, 0, 0],
-        reason: '清空 on the 日志 page clears every view');
+    expect(
+      [for (final s in [null, ...LogSrc.values]) st.logsFor(s).length],
+      List.filled(LogSrc.values.length + 1, 0),
+      reason: '清空 on the 日志 page clears every view',
+    );
     st.dispose();
+  });
+
+  test('reuse options round-trip through settings.json', () async {
+    final a = AppState(settingsDir: dir.path);
+    await a.loadPrefs();
+    a.reuse
+      ..setUrlsFromText(
+        'https://repo1.maven.org/maven2/a.jar\nhttps://repo1.maven.org/maven2/b.aar',
+      )
+      ..method = 'HEAD'
+      ..rounds = 3
+      ..interval = 0.5
+      ..hold = 5
+      ..holdForever = true
+      ..closeOnLast = true
+      ..split = true
+      ..splitDelay = 0.4
+      ..headers = 'X-Test: 1'
+      ..payload = 'abc'
+      ..noTls = true;
+    a.savePrefs();
+    a.dispose();
+
+    final b = AppState(settingsDir: dir.path);
+    await b.loadPrefs();
+    expect(b.reuse.nonEmptyUrls(), [
+      'https://repo1.maven.org/maven2/a.jar',
+      'https://repo1.maven.org/maven2/b.aar',
+    ]);
+    expect(b.reuse.method, 'HEAD');
+    expect(b.reuse.rounds, 3);
+    expect(b.reuse.interval, 0.5);
+    expect(b.reuse.hold, 5);
+    expect(b.reuse.holdForever, isTrue);
+    expect(b.reuse.closeOnLast, isTrue);
+    expect(b.reuse.split, isTrue);
+    expect(b.reuse.splitDelay, 0.4);
+    expect(b.reuse.headers, 'X-Test: 1');
+    expect(b.reuse.payload, 'abc');
+    expect(b.reuse.noTls, isTrue);
+    b.dispose();
   });
 
   test('log routing: a busy page does not push another page\'s history out', () async {
     final st = AppState(settingsDir: dir.path);
     st.sinkFor(LogSrc.single)(Ev(1, 'state', 'keep me'));
     final multi = st.sinkFor(LogSrc.multi);
-    for (var i = 0; i < logKeep + 500; i++) {
+    for (var i = 0; i < logKeepDefault + 500; i++) {
       multi(Ev(2, 'state', 'm$i'));
     }
     await Future<void>.delayed(const Duration(milliseconds: 250));
     expect(st.logsFor(LogSrc.single).single.e.msg, 'keep me');
-    expect(st.logsFor(LogSrc.multi).length, logKeep);
-    expect(st.logsFor(null).length, logKeep, reason: 'the full log keeps its own cap');
+    expect(st.logsFor(LogSrc.multi).length, logKeepDefault);
+    expect(st.logsFor(null).length, logKeepDefault, reason: 'the full log keeps its own cap');
     st.dispose();
+  });
+
+  test('log retention is selectable, applies at once, and is remembered', () async {
+    final st = AppState(settingsDir: dir.path);
+    await st.loadPrefs();
+    expect(st.logKeep, logKeepDefault);
+    final multi = st.sinkFor(LogSrc.multi);
+    for (var i = 0; i < 2500; i++) {
+      multi(Ev(2, 'state', 'm$i'));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(st.logsFor(null).length, 2500);
+
+    st.setLogKeep(1000);
+    expect(st.logsFor(null).length, 1000, reason: 'a smaller cap drops the oldest at once');
+    expect(st.logsFor(LogSrc.multi).length, 1000);
+    expect(st.logsFor(LogSrc.multi).first.e.msg, 'm1500', reason: 'the newest entries stay');
+
+    st.setLogKeep(20000);
+    for (var i = 0; i < 1500; i++) {
+      multi(Ev(2, 'state', 'n$i'));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(st.logsFor(null).length, 2500, reason: 'a larger cap keeps more from now on');
+
+    st.setLogKeep(1234);
+    expect(st.logKeep, 20000, reason: 'only the offered choices are accepted');
+    st.savePrefs();
+    st.dispose();
+    expect((jsonDecode(file.readAsStringSync()) as Map)['logKeep'], 20000);
+
+    final b = AppState(settingsDir: dir.path);
+    await b.loadPrefs();
+    expect(b.logKeep, 20000);
+    b.dispose();
+
+    final raw = jsonDecode(file.readAsStringSync()) as Map;
+    raw['logKeep'] = 7;
+    file.writeAsStringSync(jsonEncode(raw));
+    final c = AppState(settingsDir: dir.path);
+    await c.loadPrefs();
+    expect(c.logKeep, logKeepDefault, reason: 'an unknown saved value falls back to the default');
+    c.dispose();
   });
 
   test('a half-typed number does not overwrite the last good value', () async {

@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../core/instance.dart';
+import '../core/util.dart';
 import 'app_state.dart';
 
 class NamedInstanceButton extends StatelessWidget {
@@ -46,6 +49,13 @@ class _NamedInstanceDialogState extends State<_NamedInstanceDialog> {
   );
   bool _copySettings = true;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    // Clean up instances closed since the last pass and refresh the numbers below.
+    widget.state.cleanInstances();
+  }
 
   @override
   void dispose() {
@@ -137,10 +147,11 @@ class _NamedInstanceDialogState extends State<_NamedInstanceDialog> {
                     ),
                     const SizedBox(height: 8),
                     const Text(
-                      '任务管理器请查看“详细信息”页的 EXE 名称；“进程”页的产品描述仍可能显示 NetTest。'
-                      '运行文件会保存在用户数据目录，可再次打开创建的 EXE。',
+                      '任务管理器请查看“详细信息”页的 EXE 名称；“进程”页的产品描述仍可能显示 NetTest。',
                       style: TextStyle(fontSize: 12, color: Colors.black54),
                     ),
+                    const SizedBox(height: 12),
+                    _InstanceStorage(widget.state),
                     if (busy) ...[
                       const SizedBox(height: 12),
                       const LinearProgressIndicator(),
@@ -174,4 +185,93 @@ class _NamedInstanceDialogState extends State<_NamedInstanceDialog> {
       );
     },
   );
+}
+
+/// Where the runtime copies go, what was cleaned, and the download files that
+/// closed instances left behind (kept until the user deletes them here).
+class _InstanceStorage extends StatelessWidget {
+  const _InstanceStorage(this.state);
+  final AppState state;
+
+  Future<void> _openFolder() async {
+    try {
+      final dir = await state.instancesDir();
+      await Directory(dir).create(recursive: true);
+      await Process.run('explorer', [dir]);
+    } catch (e) {
+      state.toast('无法打开: $e');
+    }
+  }
+
+  Future<void> _deleteDownloads(BuildContext context, InstanceCleanup r) async {
+    if (!await confirm(
+      context,
+      '删除已关闭实例的下载',
+      '删除 ${r.keptDirs} 个已关闭实例下载目录中的 ${r.keptFiles} 个文件'
+          '（${fmtSize(r.keptBytes)}）？运行中的实例不受影响，删除后无法恢复。',
+    )) {
+      return;
+    }
+    final done = await state.cleanInstances(deleteDownloads: true);
+    if (done != null) {
+      state.toast('已删除 ${done.deletedFiles} 个下载文件，释放 ${fmtSize(done.freedBytes)}');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const small = TextStyle(fontSize: 12, color: Colors.black54);
+    final r = state.instanceStorage;
+    final busy = state.cleaningInstances || state.launchingInstance;
+    final lines = <String>[
+      '每个实例会复制一份运行文件（约 35 MB）。实例关闭后，它的运行文件和独立设置会自动删除'
+          '（程序启动时、打开本窗口时检查），运行中的实例不受影响。',
+      if (state.cleaningInstances && r == null)
+        '正在检查已关闭的实例…'
+      else if (r != null)
+        '运行中 ${r.running} 个'
+            '${state.instancesRemoved > 0 ? '；本窗口已清理 ${state.instancesRemoved} 个，释放 ${fmtSize(state.instanceBytesFreed)}' : ''}'
+            '${state.cleaningInstances ? '；正在检查…' : ''}',
+    ];
+    return Container(
+      key: const ValueKey('instance-storage'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.03),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final l in lines) Text(l, style: small),
+          if (r != null && r.keptDirs > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '已关闭实例保留的下载：${r.keptDirs} 个目录，${r.keptFiles} 个文件，'
+                '${fmtSize(r.keptBytes)}（下载文件不会自动删除）',
+                style: small.copyWith(color: Colors.black87),
+              ),
+            ),
+          Wrap(
+            spacing: 4,
+            children: [
+              TextButton.icon(
+                onPressed: _openFolder,
+                icon: const Icon(Icons.folder_open, size: 18),
+                label: const Text('打开实例目录'),
+              ),
+              if (r != null && r.keptDirs > 0)
+                TextButton.icon(
+                  onPressed: busy ? null : () => _deleteDownloads(context, r),
+                  icon: const Icon(Icons.delete_outline, size: 18),
+                  label: const Text('删除这些下载'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }

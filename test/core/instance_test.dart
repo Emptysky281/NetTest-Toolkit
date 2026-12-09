@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -373,6 +374,189 @@ void main() {
       expect(f.storage.listSync().whereType<Directory>(), isEmpty);
       expect(f.executable.existsSync(), isTrue);
     },
+  );
+
+  test('a successful launch leaves no launch lock behind', () async {
+    final f = await _Fixture.create();
+    final result = await f.launcher((_, _) async => 60).launch('no_lock');
+    final workspace = File(result.executablePath).parent.parent;
+    expect(
+      File(
+        '${workspace.path}/${NamedInstanceLauncher.launchLockName}',
+      ).existsSync(),
+      isFalse,
+    );
+  });
+
+  test(
+    'closed instances lose runtime and settings; downloads stay until deleted on request',
+    () async {
+      final f = await _Fixture.create();
+      final launcher = f.launcher((_, _) async => 61);
+      final a = await launcher.launch('closed_A');
+      final b = await launcher.launch('closed_B');
+      final saved = File('${b.profileDirectory}/downloads/sub/result.bin');
+      await saved.parent.create(recursive: true);
+      await saved.writeAsString('user download');
+      // Things in the instance folder that cleanup did not create.
+      final stray = File('${f.storage.path}/keep.txt')
+        ..writeAsStringSync('keep');
+      final foreign = File('${f.storage.path}/notes/n.txt')
+        ..createSync(recursive: true);
+      final lookalike = File('${f.storage.path}/1_2_ab/user.txt')
+        ..createSync(recursive: true);
+
+      final first = await launcher.cleanClosedInstances();
+      expect(first.errors, isEmpty);
+      expect(first.removed, 2);
+      expect(first.running, 0);
+      expect(first.freedBytes, greaterThan(0));
+      expect(Directory(a.profileDirectory).parent.existsSync(), isFalse);
+      expect(File(b.executablePath).parent.existsSync(), isFalse);
+      expect(File('${b.profileDirectory}/settings.json').existsSync(), isFalse);
+      expect(saved.readAsStringSync(), 'user download');
+      expect(
+        (first.keptDirs, first.keptFiles, first.keptBytes),
+        (1, 1, 'user download'.length),
+      );
+      for (final file in [stray, foreign, lookalike]) {
+        expect(file.existsSync(), isTrue, reason: file.path);
+      }
+      expect(
+        f.storage.listSync().where(
+          (e) => File(e.path).uri.pathSegments.last.startsWith('.'),
+        ),
+        isEmpty,
+        reason: 'no trash or lock files are left behind',
+      );
+
+      final again = await launcher.cleanClosedInstances();
+      expect((again.removed, again.keptDirs, again.freedBytes), (0, 1, 0));
+
+      final purge = await launcher.cleanClosedInstances(deleteDownloads: true);
+      expect((purge.removed, purge.deletedFiles, purge.keptDirs), (1, 1, 0));
+      expect(Directory(b.profileDirectory).parent.existsSync(), isFalse);
+      for (final file in [stray, foreign, lookalike]) {
+        expect(file.existsSync(), isTrue, reason: file.path);
+      }
+    },
+  );
+
+  test('a workspace that is still being prepared is never cleaned', () async {
+    final f = await _Fixture.create();
+    final started = Completer<void>(), release = Completer<int>();
+    final launcher = f.launcher((_, _) {
+      started.complete();
+      return release.future;
+    });
+    final launching = launcher.launch('slow_start');
+    await started.future;
+    final during = await launcher.cleanClosedInstances();
+    expect((during.running, during.removed), (1, 0));
+    release.complete(62);
+    final result = await launching;
+    expect(File(result.executablePath).existsSync(), isTrue);
+    final after = await launcher.cleanClosedInstances();
+    expect(after.removed, 1, reason: 'the fake process never really ran');
+  });
+
+  test('leftovers of an interrupted cleanup are removed next time', () async {
+    final f = await _Fixture.create();
+    final trash = File('${f.storage.path}/.trash-1_2_ab_ff/old.dll')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('stale runtime');
+    // A launch that died while copying: no marker yet, an unlocked lock file.
+    final crashed = Directory('${f.storage.path}/3_4_cd');
+    for (final path in [
+      'bundle/half.dll',
+      'profile/settings.json',
+      NamedInstanceLauncher.launchLockName,
+    ]) {
+      File('${crashed.path}/$path')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('x');
+    }
+    Directory('${crashed.path}/profile/downloads').createSync();
+    final report = await f.launcher((_, _) async => 63).cleanClosedInstances();
+    expect(trash.parent.existsSync(), isFalse);
+    expect(crashed.existsSync(), isFalse);
+    expect(report.errors, isEmpty);
+    expect((report.removed, report.keptDirs), (1, 0));
+    expect(report.freedBytes, 'stale runtime'.length + 2);
+  });
+
+  test(
+    'cleanup removes links without following them out of the instance folder',
+    () async {
+      final f = await _Fixture.create();
+      final outside = File('${f.root.path}/outside/precious.txt')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('must survive');
+      final launcher = f.launcher((_, _) async => 64);
+      final result = await launcher.launch('linked');
+      // Junctions on Windows: no privileges needed.
+      await Link(
+        '${result.profileDirectory}/downloads/link',
+      ).create(outside.parent.path);
+      await Link('${f.storage.path}/9_9_99').create(outside.parent.path);
+      await launcher.cleanClosedInstances(deleteDownloads: true);
+      expect(Directory(result.profileDirectory).parent.existsSync(), isFalse);
+      expect(outside.readAsStringSync(), 'must survive');
+      expect(Link('${f.storage.path}/9_9_99').existsSync(), isTrue);
+    },
+  );
+
+  test(
+    'a running instance is never touched, even when started from another directory',
+    () async {
+      final f = await _Fixture.create();
+      // A real long-running executable stands in for the copied app.
+      await File(
+        '${Platform.environment['SystemRoot']}\\System32\\PING.EXE',
+      ).copy(f.executable.path);
+      Process? process;
+      addTearDown(() async {
+        process?.kill();
+        await process?.exitCode;
+      });
+      final launcher = f.launcher((exe, _) async {
+        // Working directory outside the bundle: the folder itself is not locked.
+        process = await Process.start(exe, [
+          '-n',
+          '60',
+          '127.0.0.1',
+        ], workingDirectory: Directory.systemTemp.path);
+        return process!.pid;
+      });
+      final result = await launcher.launch('running_A');
+      final during = await launcher.cleanClosedInstances(deleteDownloads: true);
+      expect((during.running, during.removed), (1, 0));
+      expect(File(result.executablePath).existsSync(), isTrue);
+      expect(
+        File('${result.profileDirectory}/settings.json').existsSync(),
+        isTrue,
+      );
+      expect(
+        f.storage.listSync().where(
+          (e) => File(e.path).uri.pathSegments.last.startsWith('.trash-'),
+        ),
+        isEmpty,
+      );
+
+      process!.kill();
+      await process!.exitCode;
+      process = null;
+      InstanceCleanup? after;
+      // The OS releases the image shortly after the exit code is reported.
+      for (var i = 0; i < 20; i++) {
+        after = await launcher.cleanClosedInstances();
+        if (after.removed > 0) break;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(after!.removed, 1);
+      expect(Directory(result.profileDirectory).parent.existsSync(), isFalse);
+    },
+    skip: !Platform.isWindows,
   );
 
   test(

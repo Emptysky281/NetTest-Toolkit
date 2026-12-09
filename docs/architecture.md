@@ -19,7 +19,7 @@ nettest_flutter/
 │   ├── main.dart                 应用初始化、桌面/移动导航和页面装配
 │   ├── core/                     网络和平台能力
 │   │   ├── session.dart          单连接生命周期、代理、TLS、收发、下载和取消
-│   │   ├── runner.dart           HTTP 任务、并发调度、连接行和汇总统计
+│   │   ├── runner.dart           HTTP 任务、并发调度、单连接复用调度、连接行和汇总统计
 │   │   ├── http.dart             请求构造、增量响应解析、下载文件名
 │   │   ├── proxy.dart            代理配置、SOCKS5 和 HTTP CONNECT 握手
 │   │   ├── platform.dart         TLS 桥接、系统代理、应用和下载目录
@@ -31,6 +31,7 @@ nettest_flutter/
 │   └── ui/
 │       ├── app_state.dart        页面参数、状态、设置、历史、日志和操作入口
 │       ├── run_pages.dart        单连接、多连接、逐连接 URL 编辑和结果列表
+│       ├── reuse_page.dart       连接复用页（单连接顺序请求多资源、批量粘贴与逐项结果）
 │       ├── settings_page.dart    超时、代理、端口、证书和下载配置
 │       ├── step_log_pages.dart   TCP/TLS/HTTP 分阶段及总日志页
 │       ├── instance_dialog.dart  Windows 多开入口与输入校验
@@ -57,9 +58,9 @@ nettest_flutter/
 ```text
 main()
   → AppState.create()：加载偏好与 URL 历史，注册生命周期保存
-  → NetTestApp / Home：五个页面放入 IndexedStack
-  → 页面调用 AppState 的 runSingle / runMulti / stepConnect
-  → MultiRunner（单连接也是 count=1 的运行器）或独立 TcpSession
+  → NetTestApp / Home：六个页面放入 IndexedStack
+  → 页面调用 AppState 的 runSingle / runMulti / runReuse / stepConnect
+  → MultiRunner（单连接也是 count=1 的运行器）、ReuseRunner（单连接多资源）或独立 TcpSession
   → DNS → TCP → 代理隧道（可选）→ TLS（可选）→ HTTP 收发
   → HttpResponseParser → 流式文件保存 + Ev 事件
   → AppState 批量刷新 → 页面日志、连接列表和汇总
@@ -108,10 +109,12 @@ main()
 ### 日志
 
 - 网络层通过 `Ev` 上报事件，UI 以 100ms 周期批量刷新。
-- 总日志和每个功能页分别保留最多 5000 条；繁忙页面不会挤掉另一个页面的全部历史。
+- 总日志和每个功能页分别保留最多 `logKeep` 条（「日志」页可选 1000–50000，默认 5000，保存在偏好中）；繁忙页面不会挤掉另一个页面的全部历史。调小上限时立即裁掉各视图最旧的条目。
 - 载荷在入队时复制并截断，默认每条保留 4096B，可配置范围为 16–65536B，不让日志间接持有原始大缓冲区。
 - RX 明细有显示配额，之后用下载进度替代逐包输出。
 - 日志视图使用固定底部锚点；主动上翻暂停跟随，回到底部或重新开启自动滚动后恢复。
+- 功能页布局由 `widgets.dart` 的 `SplitPage` 负责：参数区（最大高度份额 `layout['<页面>.top']`，可收起为一行摘要，收起时用 `Offstage` 保留表单状态）、操作栏、可选列表与日志（列表份额 `layout['<页面>.mid']`，限制在 10%–90%）。拖动从按下位置开始计算，不丢失拖动阈值；份额和收起状态存入偏好。
+- 多连接的连接列表（`run_pages.dart` 的 `_Rows`）在行数或行高变化后跳到测量后的列表末尾；用户拖动/滚轮离开末尾时暂停，「回到最新」或滚回末尾恢复。列表是按需构建的，末尾位置在最后几行测量后才精确，因此跳转会在后续几帧内校正，越过末尾时直接贴齐而不回弹。
 
 ## 5. 本地数据和 Windows 多开
 
@@ -135,7 +138,17 @@ main()
         └── downloads/
 ```
 
-每次按钮新建都会获得独立目录；再次打开已创建的 EXE 复用其原 profile。新实例默认关闭固定端口段，避免复制同一端口范围。现有运行副本不会因更新主程序而自动升级。Windows C++ runner 从自身 EXE 所在目录加载 `data/`，不依赖调用方工作目录。
+每次按钮新建都会获得独立目录；实例运行期间再次打开它的 EXE 复用其 profile。新实例默认关闭固定端口段，避免复制同一端口范围。现有运行副本不会因更新主程序而自动升级。Windows C++ runner 从自身 EXE 所在目录加载 `data/`，不依赖调用方工作目录。
+
+### 实例清理
+
+`NamedInstanceLauncher.cleanClosedInstances()` 在任一实例启动时（后台）和打开「多开」窗口时执行，由 `AppState.cleanInstances()` 串行调度：
+
+1. 只处理 `instances/` 下名称符合 `<微秒时间>_<PID>_<随机十六进制>` 且含 `bundle/nettest.instance.json` 或 `profile/` 的目录；链接（含 junction）一律跳过，递归删除前校验解析后的路径严格位于实例根目录内。
+2. `launch()` 在准备期间对 `<实例>/.launching` 持有独占文件锁，进程启动后释放并删除；清理时取不到锁即视为正在准备。
+3. 运行判定：尝试以写方式打开 `bundle/` 顶层的 `.exe`/`.dll`（只打开、不写入）。Windows 不允许以写方式打开已加载的映像，所以与进程工作目录、创建版本无关；单靠“目录能否重命名”不可靠——进程工作目录不在 bundle 内时，即使 EXE 正在运行，目录也能被重命名。
+4. 已关闭的实例：先把 `bundle/` 原子重命名到 `instances/.trash-*`，再次确认未被占用后递归删除；删除 profile 中的 `settings.json`、`url_history.json` 及其 `.tmp`。中断留下的 `.trash-*` 下次清理。
+5. `profile/downloads/` 中有文件时整目录保留，只删除空目录；用户在「多开」窗口确认后才以 `deleteDownloads: true` 删除这些下载。
 
 ## 6. 仓库与产物边界
 

@@ -101,6 +101,23 @@ class InstanceLaunchResult {
   final int processId;
 }
 
+/// What one pass over the instance storage found and removed.
+class InstanceCleanup {
+  /// Closed instances whose runtime copy (and settings) were deleted.
+  int removed = 0;
+  int freedBytes = 0;
+
+  /// Instances still running (or being prepared); never touched.
+  int running = 0;
+
+  /// Closed instances kept only because their download folder holds files.
+  int keptDirs = 0, keptFiles = 0, keptBytes = 0;
+
+  /// Download files deleted on request ([NamedInstanceLauncher.cleanClosedInstances] deleteDownloads).
+  int deletedFiles = 0;
+  final List<String> errors = [];
+}
+
 typedef InstanceProcessStarter = Future<int> Function(
   String executable,
   String workingDirectory,
@@ -169,9 +186,15 @@ class NamedInstanceLauncher {
     // Never reuse/overwrite a running executable or share an active profile.
     if (await workspace.exists()) throw const FileSystemException('实例目录冲突，请重试');
     var created = false;
+    RandomAccessFile? lease;
     try {
       await workspace.create();
       created = true;
+      // Held until the process is running, so a cleanup in this or another
+      // window never mistakes a half-copied workspace for a closed instance.
+      lease = await File(_join(workspace.path, launchLockName))
+          .open(mode: FileMode.write);
+      await lease.lock(FileLock.exclusive);
       final runtime = await Directory(_join(workspace.path, 'bundle')).create();
       final profile = await Directory(_join(workspace.path, 'profile'))
           .create();
@@ -215,6 +238,10 @@ class NamedInstanceLauncher {
       await File(_join(profile.path, 'url_history.json'))
           .writeAsString(jsonEncode(history), flush: true);
       final processId = await _startProcess(executable.path, runtime.path);
+      // The running executable now protects the workspace by itself.
+      await _release(lease);
+      lease = null;
+      await _deleteQuietly(File(_join(workspace.path, launchLockName)));
       return InstanceLaunchResult(
         processName: filename,
         processId: processId,
@@ -222,9 +249,234 @@ class NamedInstanceLauncher {
         profileDirectory: profile.path,
       );
     } catch (_) {
+      await _release(lease);
       if (created) await _cleanFailedWorkspace(workspace, allowedRoot);
       rethrow;
     }
+  }
+
+  static Future<void> _release(RandomAccessFile? file) async {
+    if (file == null) return;
+    try {
+      await file.unlock();
+    } catch (_) {}
+    try {
+      await file.close();
+    } catch (_) {}
+  }
+
+  static Future<void> _deleteQuietly(FileSystemEntity entity) async {
+    try {
+      await entity.delete();
+    } catch (_) {}
+  }
+
+  // ------------------------------------------------------------- cleanup
+  /// Present (and locked) only while [launch] prepares a workspace.
+  static const launchLockName = '.launching';
+  static const _trashPrefix = '.trash-';
+
+  /// Workspace names created by [launch]; nothing else in the root is touched.
+  static final _workspaceName = RegExp(r'^\d+_\d+_[0-9a-f]+$');
+  static const _profileFiles = {
+    'settings.json',
+    'settings.json.tmp',
+    'url_history.json',
+    'url_history.json.tmp',
+  };
+
+  /// Removes the runtime copies and settings of instances that are no longer
+  /// running. A running instance is detected by its executable/DLLs, which
+  /// Windows will not open for writing while they are loaded — independent of
+  /// which version created the copy or how it was started. Download folders
+  /// that still hold files are kept unless [deleteDownloads] is set.
+  Future<InstanceCleanup> cleanClosedInstances({
+    bool deleteDownloads = false,
+  }) async {
+    final report = InstanceCleanup();
+    if (await FileSystemEntity.type(storageRoot.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return report;
+    }
+    final root = await storageRoot.resolveSymbolicLinks();
+    final entries = await Directory(root).list(followLinks: false).toList();
+    for (final entry in entries) {
+      // Links are listed as Link, never as Directory, so they are skipped.
+      if (entry is! Directory) continue;
+      final name = _fileName(entry.path);
+      try {
+        if (name.startsWith(_trashPrefix)) {
+          if (!await _inUse(entry)) {
+            final size = await _sizeOf(entry);
+            await _deleteInside(entry, root);
+            report.freedBytes += size;
+          }
+        } else if (_workspaceName.hasMatch(name)) {
+          await _cleanWorkspace(entry, root, report, deleteDownloads);
+        }
+      } catch (e) {
+        report.errors.add('$name: $e');
+      }
+    }
+    return report;
+  }
+
+  Future<void> _cleanWorkspace(
+    Directory workspace,
+    String root,
+    InstanceCleanup report,
+    bool deleteDownloads,
+  ) async {
+    final bundle = Directory(_join(workspace.path, 'bundle'));
+    final profile = Directory(_join(workspace.path, 'profile'));
+    final hasBundle = await _isDir(bundle);
+    final hasProfile = await _isDir(profile);
+    final marked = hasBundle &&
+        await File(_join(bundle.path, DesktopInstance.markerFileName)).exists();
+    // Not created by [launch], or still between create() and its lock. (A
+    // launch that died mid-copy has a profile but no marker yet: still ours.)
+    if (!marked && !hasProfile) return;
+    if (await _launching(workspace) || (hasBundle && await _inUse(bundle))) {
+      report.running++;
+      return;
+    }
+    var removedRuntime = false;
+    if (hasBundle) {
+      // Move it out in one step: if the instance is started again right now,
+      // either the start fails or the check below sees it running.
+      final trash = Directory(
+        _join(
+          root,
+          '$_trashPrefix${_fileName(workspace.path)}_${_random.nextInt(0x100000000).toRadixString(16)}',
+        ),
+      );
+      try {
+        await bundle.rename(trash.path);
+      } on FileSystemException {
+        report.running++;
+        return;
+      }
+      if (await _inUse(trash)) {
+        try {
+          await trash.rename(bundle.path);
+        } catch (_) {}
+        report.running++;
+        return;
+      }
+      final size = await _sizeOf(trash);
+      await _deleteInside(trash, root);
+      report.freedBytes += size;
+      removedRuntime = true;
+    }
+    if (hasProfile) {
+      for (final entry in await profile.list(followLinks: false).toList()) {
+        if (entry is File && _profileFiles.contains(_fileName(entry.path))) {
+          report.freedBytes += await entry.length();
+          await entry.delete();
+        }
+      }
+      final downloads = Directory(_join(profile.path, 'downloads'));
+      if (await _isDir(downloads)) {
+        if (deleteDownloads) {
+          final (files, bytes) = await _countFiles(downloads);
+          await _deleteInside(downloads, root);
+          report.deletedFiles += files;
+          report.freedBytes += bytes;
+        } else {
+          await _pruneEmpty(downloads);
+        }
+      }
+      await _pruneEmpty(profile);
+    }
+    await _deleteQuietly(File(_join(workspace.path, launchLockName)));
+    await _pruneEmpty(workspace);
+    if (await workspace.exists()) {
+      final (files, bytes) = await _countFiles(workspace);
+      report
+        ..keptDirs += 1
+        ..keptFiles += files
+        ..keptBytes += bytes;
+    }
+    if (removedRuntime || !await workspace.exists()) report.removed++;
+  }
+
+  /// True while a launcher (in any process) still holds the workspace lock.
+  static Future<bool> _launching(Directory workspace) async {
+    final lock = File(_join(workspace.path, launchLockName));
+    if (!await lock.exists()) return false;
+    RandomAccessFile? file;
+    try {
+      file = await lock.open(mode: FileMode.append);
+      await file.lock(FileLock.exclusive);
+      return false;
+    } catch (_) {
+      return true;
+    } finally {
+      await _release(file);
+    }
+  }
+
+  /// A loaded executable or DLL cannot be opened for writing. Nothing is
+  /// written: the file is only opened and closed again.
+  static Future<bool> _inUse(Directory runtime) async {
+    await for (final entry in runtime.list(followLinks: false)) {
+      final lower = _fileName(entry.path).toLowerCase();
+      if (entry is! File || !(lower.endsWith('.exe') || lower.endsWith('.dll'))) {
+        continue;
+      }
+      try {
+        final file = await entry.open(mode: FileMode.append);
+        await file.close();
+      } on FileSystemException {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static Future<bool> _isDir(Directory d) async =>
+      await FileSystemEntity.type(d.path, followLinks: false) ==
+      FileSystemEntityType.directory;
+
+  static Future<(int, int)> _countFiles(Directory d) async {
+    var files = 0, bytes = 0;
+    await for (final entry in d.list(recursive: true, followLinks: false)) {
+      if (entry is File) {
+        files++;
+        try {
+          bytes += await entry.length();
+        } catch (_) {}
+      }
+    }
+    return (files, bytes);
+  }
+
+  static Future<int> _sizeOf(Directory d) async => (await _countFiles(d)).$2;
+
+  /// Deletes empty directories bottom-up; files are never removed here.
+  static Future<void> _pruneEmpty(Directory d) async {
+    if (!await _isDir(d)) return;
+    for (final entry in await d.list(followLinks: false).toList()) {
+      if (entry is Directory) await _pruneEmpty(entry);
+    }
+    if (await d.list(followLinks: false).isEmpty) {
+      try {
+        await d.delete();
+      } catch (_) {}
+    }
+  }
+
+  /// Recursive delete, only after the resolved path is checked to be strictly
+  /// inside [root]. Links inside are removed as links, never followed.
+  static Future<void> _deleteInside(Directory d, String root) async {
+    final resolved = await d.resolveSymbolicLinks();
+    final normalized = Platform.isWindows ? resolved.toLowerCase() : resolved;
+    final allowed = Platform.isWindows ? root.toLowerCase() : root;
+    if (normalized == allowed ||
+        !normalized.startsWith('$allowed${Platform.pathSeparator}')) {
+      throw FileSystemException('拒绝删除实例目录以外的路径', resolved);
+    }
+    await Directory(resolved).delete(recursive: true);
   }
 
   Future<void> _copyTree(Directory source, Directory target) async {

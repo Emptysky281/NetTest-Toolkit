@@ -38,7 +38,7 @@ class _Harness {
       state.pageLogs[LogSrc.single]!.add(item);
     }
     for (final logs in [state.logs, state.pageLogs[LogSrc.single]!]) {
-      if (logs.length > logKeep) logs.removeRange(0, logs.length - logKeep);
+      if (logs.length > state.logKeep) logs.removeRange(0, logs.length - state.logKeep);
     }
     state.logVersion.value++;
   }
@@ -159,13 +159,13 @@ void main() {
   _desktopTest('rolling 5000-row log cap does not make the tail jump upwards', (
     tester,
   ) async {
-    final h = await _mount(tester, src: LogSrc.single, initial: logKeep);
+    final h = await _mount(tester, src: LogSrc.single, initial: logKeepDefault);
     try {
       for (var batch = 0; batch < 5; batch++) {
         h.append(110);
         h.append(1, varied: false);
         await _frames(tester);
-        expect(h.state.logsFor(LogSrc.single), hasLength(logKeep));
+        expect(h.state.logsFor(LogSrc.single), hasLength(logKeepDefault));
         _expectLatest(tester, h);
       }
     } finally {
@@ -176,7 +176,7 @@ void main() {
   _desktopTest(
     'mouse-wheel browsing stays on the same content while logs arrive and expire',
     (tester) async {
-      final h = await _mount(tester, initial: logKeep, varied: false);
+      final h = await _mount(tester, initial: logKeepDefault, varied: false);
       try {
         await _frames(tester);
         await _wheel(tester, const Offset(0, -900));
@@ -438,7 +438,7 @@ void main() {
       final h = await _mount(tester, initial: 300, varied: false);
       try {
         await _wheel(tester, const Offset(0, -900));
-        h.append(logKeep + 100, varied: false);
+        h.append(logKeepDefault + 100, varied: false);
         await _frames(tester);
         expect(tester.takeException(), isNull);
         final oldest = h.state.logs.first.e.msg;

@@ -34,6 +34,10 @@ class _StepPageState extends State<StepPage> {
         st: st,
         logSrc: LogSrc.step,
         maxFraction: 0.58,
+        summary: () => [
+          o.url.trim().isEmpty ? '（未填写 URL）' : o.url.trim(),
+          '状态: ${st.stepStateText()}',
+        ].join(' · '),
         top: Padding(
           padding: const EdgeInsets.all(12),
           child: Column(
@@ -203,6 +207,26 @@ class LogPage extends StatefulWidget {
 }
 
 class _LogPageState extends State<LogPage> {
+  /// Bumped to reset the retention dropdown after a cancelled change.
+  int _keepRev = 0;
+
+  Future<void> _setKeep(int keep) async {
+    final st = widget.st;
+    final drop = st.logs.length - keep;
+    if (drop > 0 &&
+        !await confirm(
+          context,
+          '减少日志保留条数',
+          '当前「日志」页有 ${st.logs.length} 条，改为保留 $keep 条会立即删除最旧的 $drop 条'
+              '（各功能页超出的部分同样删除）。继续？',
+        )) {
+      if (mounted) setState(() => _keepRev++);
+      return;
+    }
+    st.setLogKeep(keep);
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final st = widget.st;
@@ -236,12 +260,24 @@ class _LogPageState extends State<LogPage> {
               max: payloadKeepMax,
               width: 120,
             ),
+            Tooltip(
+              message: '「日志」页和每个功能页各自最多保留的条数，超出后删除最旧的。条数越多占用内存越大。',
+              child: Drop<int>(
+                '日志保留条数',
+                st.logKeep,
+                logKeepOptions,
+                _setKeep,
+                key: ValueKey('log-keep-${st.logKeep}-$_keepRev'),
+                width: 130,
+                itemLabel: (n) => '$n 条',
+              ),
+            ),
             TextButton(onPressed: st.saveLog, child: const Text('保存日志')),
             TextButton(onPressed: st.clearLog, child: const Text('清空')),
             ValueListenableBuilder(
               valueListenable: st.logVersion,
               builder: (c, _, _) => Text(
-                '${st.logs.length} 条${st.logs.length >= logKeep ? '(只保留最近 $logKeep 条)' : ''}',
+                '${st.logs.length} 条${st.logs.length >= st.logKeep ? '（已达上限，只保留最近 ${st.logKeep} 条）' : ''}',
                 style: const TextStyle(fontSize: 12, color: Colors.black54),
               ),
             ),
