@@ -1,6 +1,6 @@
 # 项目架构与目录职责
 
-本文基于 2026-11-16 的源码梳理。重点是当前实现，不把规划中的功能当作已实现功能。
+本文按 2026-12-14 的源码更新。重点是当前实现，不把规划中的功能当作已实现功能。
 
 ## 1. 项目定位
 
@@ -25,18 +25,21 @@ nettest_flutter/
 │   │   ├── platform.dart         TLS 桥接、系统代理、应用和下载目录
 │   │   ├── tls_openssl.dart      Windows OpenSSL FFI 与内存 BIO
 │   │   ├── tls_view.dart         TLS 记录和握手消息的诊断视图
+│   │   ├── url_history.dart      共享 URL 历史、跨进程锁和原子替换
 │   │   ├── instance.dart         Windows 命名进程与独立 profile
 │   │   ├── win_dialog.dart       Windows 另存为对话框
 │   │   └── util.dart             URL、时间、大小、转义和字节显示工具
 │   └── ui/
 │       ├── app_state.dart        页面参数、状态、设置、历史、日志和操作入口
-│       ├── run_pages.dart        单连接、多连接、逐连接 URL 编辑和结果列表
+│       ├── run_pages.dart        单连接、多连接、请求选项和结果列表
+│       ├── history_drawer.dart   搜索、复制、选取和清空共享 URL 历史
+│       ├── url_list_editor.dart  多连接与连接复用共用的按需构建地址列表和批量编辑
 │       ├── reuse_page.dart       连接复用页（单连接顺序请求多资源、批量粘贴与逐项结果）
 │       ├── settings_page.dart    超时、代理、端口、证书和下载配置
 │       ├── step_log_pages.dart   TCP/TLS/HTTP 分阶段及总日志页
 │       ├── instance_dialog.dart  Windows 多开入口与输入校验
 │       ├── widgets.dart          公共表单和日志滚动组件
-│       └── theme.dart            预留视觉样式，当前 main.dart 尚未接入
+│       └── theme.dart            Windows 桌面主题与移动端 Material 样式
 ├── android/                      Gradle 工程、Android 权限和 Kotlin TLS 桥接
 ├── windows/                      CMake、C++ runner、资源和 OpenSSL DLL/许可证
 ├── test/
@@ -88,7 +91,8 @@ main()
 
 ### 并发、保持与取消
 
-- 单连接、多连接和分阶段各自持有运行状态、目标 URL 和日志来源。
+- 单连接、多连接、连接复用和分阶段各自持有运行状态、目标 URL 和日志来源。
+- `AppState.applyPrefs()` 把旧版 `multi.url` 和 `mSameUrl` 的生效结果展开为逐行地址。运行时取 `mCount` 行快照并先整体验证；首项是 `HttpJob` 的地址，其余交给 `MultiRunner.urls`，不会回退到隐藏目标。
 - 启动前先加锁；异步操作通过 epoch 和会话身份避免旧任务在取消后重新接管状态。
 - 运行中的代理和任务参数取启动快照，后续修改设置不应改变已有连接。
 - 并发上限约束建连和请求阶段；请求完成后的空闲保持不继续占用调度槽。
@@ -113,42 +117,46 @@ main()
 - 载荷在入队时复制并截断，默认每条保留 4096B，可配置范围为 16–65536B，不让日志间接持有原始大缓冲区。
 - RX 明细有显示配额，之后用下载进度替代逐包输出。
 - 日志视图使用固定底部锚点；主动上翻暂停跟随，回到底部或重新开启自动滚动后恢复。
-- 功能页布局由 `widgets.dart` 的 `SplitPage` 负责：参数区（最大高度份额 `layout['<页面>.top']`，可收起为一行摘要，收起时用 `Offstage` 保留表单状态）、操作栏、可选列表与日志（列表份额 `layout['<页面>.mid']`，限制在 10%–90%）。拖动从按下位置开始计算，不丢失拖动阈值；份额和收起状态存入偏好。
+- 功能页布局由 `widgets.dart` 的 `SplitPage` 负责。可用区域至少 850 × 520 时默认分栏，`<页面>.columns` 记住布局模式，`<页面>.width` 记住左栏宽度占比。上下布局包括参数区（最大高度份额 `layout['<页面>.top']`，可收起为一行摘要，收起时用 `Offstage` 保留表单状态）、操作栏、可选列表与日志（列表份额 `layout['<页面>.mid']`，限制在 10%–90%）。拖动从按下位置开始计算，不丢失拖动阈值；份额和收起状态存入偏好。
 - 多连接的连接列表（`run_pages.dart` 的 `_Rows`）在行数或行高变化后跳到测量后的列表末尾；用户拖动/滚轮离开末尾时暂停，「回到最新」或滚回末尾恢复。列表是按需构建的，末尾位置在最后几行测量后才精确，因此跳转会在后续几帧内校正，越过末尾时直接贴齐而不回弹。
 
 ## 5. 本地数据和 Windows 多开
 
 - 主程序偏好保存在平台应用目录的 `settings.json`，URL 历史在 `url_history.json`；载荷历史属于偏好的一部分。
-- 设置按变化保存，使用临时文件加重命名；URL 历史写入串行化，避免同时运行的页面相互覆盖。
+- 设置按变化保存，使用临时文件加重命名。`AppState` 在窗口内串行处理历史请求。`UrlHistoryStore` 在 `Native.applicationDataDir()` 读写 `url_history.json`，不跟随独立 profile。跨进程写入先锁定持久的 `.lock` 文件，读取最新内容、按本次新增去重并截取 20 条，再用 `.tmp` 原子替换。永不把陈旧窗口的整份缓存写回。
+- Windows 每秒、恢复前台或打开历史面板时刷新；列表变化才通知界面。主窗口正常退出调用 `prepareExit()`，等待本窗口已排队操作，按 `clearHistoryOnExit`（默认开启）清空共享列表，然后检查已关闭实例。子窗口只等待自己的待写操作。Android 不执行退出清空。
 - Windows 主实例默认下载到用户文档目录下的 `NetTest/downloads`；Android 默认使用应用外部文件目录下的 `downloads`。
 - Windows 多开不是改窗口名：复制运行时 EXE、DLL 和 `data/`，创建真实不同文件名的独立进程。
 
 ```text
 应用支持目录/
 ├── settings.json                 主实例偏好
-├── url_history.json              主实例 URL 历史
+├── url_history.json              所有实例共享的 URL 历史
+├── url_history.json.lock         跨进程写锁，不保存 URL
 └── instances/<唯一实例ID>/
     ├── bundle/
     │   ├── <自定义名称>.exe
     │   ├── *.dll / data/ ...
     │   └── nettest.instance.json  固定指向 ../profile
     └── profile/
-        ├── settings.json
-        ├── url_history.json
-        └── downloads/
+        └── settings.json
+
+主窗口保存目录/多开/<进程名>/<日期_时间_编号>/    下载、导出的 CSV 和日志
 ```
+
+`instanceOutputRoot` 在子实例中传递同一个结果根目录。启动时检查已有父级的实际路径不落入临时工作区，真正保存或打开时才创建输出目录。
 
 每次按钮新建都会获得独立目录；实例运行期间再次打开它的 EXE 复用其 profile。新实例默认关闭固定端口段，避免复制同一端口范围。现有运行副本不会因更新主程序而自动升级。Windows C++ runner 从自身 EXE 所在目录加载 `data/`，不依赖调用方工作目录。
 
 ### 实例清理
 
-`NamedInstanceLauncher.cleanClosedInstances()` 在任一实例启动时（后台）和打开「多开」窗口时执行，由 `AppState.cleanInstances()` 串行调度：
+`NamedInstanceLauncher.cleanClosedInstances()` 在任一实例启动时（后台）、打开「多开」窗口以及主窗口正常退出时执行，由 `AppState.cleanInstances()` 串行调度：
 
 1. 只处理 `instances/` 下名称符合 `<微秒时间>_<PID>_<随机十六进制>` 且含 `bundle/nettest.instance.json` 或 `profile/` 的目录；链接（含 junction）一律跳过，递归删除前校验解析后的路径严格位于实例根目录内。
 2. `launch()` 在准备期间对 `<实例>/.launching` 持有独占文件锁，进程启动后释放并删除；清理时取不到锁即视为正在准备。
 3. 运行判定：尝试以写方式打开 `bundle/` 顶层的 `.exe`/`.dll`（只打开、不写入）。Windows 不允许以写方式打开已加载的映像，所以与进程工作目录、创建版本无关；单靠“目录能否重命名”不可靠——进程工作目录不在 bundle 内时，即使 EXE 正在运行，目录也能被重命名。
 4. 已关闭的实例：先把 `bundle/` 原子重命名到 `instances/.trash-*`，再次确认未被占用后递归删除；删除 profile 中的 `settings.json`、`url_history.json` 及其 `.tmp`。中断留下的 `.trash-*` 下次清理。
-5. `profile/downloads/` 中有文件时整目录保留，只删除空目录；用户在「多开」窗口确认后才以 `deleteDownloads: true` 删除这些下载。
+5. 旧版 `profile/downloads/` 中有文件时整目录保留，只删除空目录；用户在「多开」窗口确认后才以 `deleteDownloads: true` 删除这些下载。
 
 ## 6. 仓库与产物边界
 

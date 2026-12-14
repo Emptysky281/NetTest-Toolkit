@@ -5,13 +5,13 @@
 | 目录 | 测试文件/用途 | 环境要求 |
 |---|---|---|
 | `core/` | `download_stability_test.dart`：并发下载、异步写盘、截断响应和本地 TLS | 本地回环网络；手动 TLS 需平台引擎 |
-| `core/` | `instance_test.dart`：进程名、运行文件复制、profile 隔离、失败清理与已关闭实例清理 | Windows；进程启动多数使用测试替身，运行中判定用例会启动系统 `PING.EXE` 的副本 |
+| `core/` | `instance_test.dart`：进程名、运行文件复制、profile 隔离、同名及嵌套实例结果目录、跨窗口 URL 同步和主窗口退出清理、失败清理与已关闭实例清理 | Windows；进程启动多数使用测试替身，运行中判定用例会启动系统 `PING.EXE` 的副本 |
 | `core/` | `reuse_runner_test.dart`：连接复用 URL 校验、单连接顺序请求多资源与保存、对端中途断开 | 本地回环网络和临时目录 |
 | `core/` | `stability_test.dart`：取消、DNS 候选、并发、非法地址和状态稳定性 | 本地回环网络和临时目录 |
 | `state/` | `prefs_test.dart`：设置持久化、兼容迁移、历史、日志和代理字符串解析 | 宿主 Flutter 测试环境 |
-| `ui/` | `instance_ui_test.dart`、`log_pages_test.dart`、`log_scroll_test.dart`、`multi_rows_test.dart`、`pages_independent_test.dart`、`reuse_page_test.dart`、`split_page_test.dart`、`ui_stability_test.dart` | Flutter widget 测试，不要求实际弹出应用窗口 |
+| `ui/` | `instance_ui_test.dart`、`log_pages_test.dart`、`log_scroll_test.dart`、`multi_rows_test.dart`、`pages_independent_test.dart`、`reuse_page_test.dart`、`split_page_test.dart`、`ui_stability_test.dart` | Flutter widget 测试；含历史搜索与填入、桌面分栏与上下布局切换、逐行地址与批量编辑、日志筛选、请求字段折叠和窄屏布局，不要求实际弹出应用窗口 |
 | `external/` | `core_test.dart`：运行包含公网目标、证书站点和较长等待的完整核心套件 | 可达的公网环境、相关平台 TLS 引擎 |
-| `support/` | `mock_servers.dart`、`suite.dart`：共用 HTTP/代理模拟服务和检查套件 | 被宿主测试与设备集成测试引用，本身不是独立测试入口 |
+| `support/` | `mock_servers.dart`、`suite.dart`：共用 HTTP/代理模拟服务和检查套件；`widget_history.dart`：等待主机文件操作与组件测试时钟完成 | 被宿主测试与设备集成测试引用，本身不是独立测试入口 |
 | `fixtures/` | 本地自签名 TLS 证书及公开测试私钥 | 仅限测试，不导入系统信任库 |
 
 `core/stability_test.dart` 也覆盖 AppState 与网络层之间的交互，并非只有纯协议单元测试。默认本地回归包含 13 个测试文件；其中 Windows 多开场景不代表 Android 功能验证。
