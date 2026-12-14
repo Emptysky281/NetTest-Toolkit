@@ -96,8 +96,9 @@ class InstanceLaunchResult {
     required this.processId,
     required this.executablePath,
     required this.profileDirectory,
+    required this.outputDirectory,
   });
-  final String processName, executablePath, profileDirectory;
+  final String processName, executablePath, profileDirectory, outputDirectory;
   final int processId;
 }
 
@@ -153,7 +154,7 @@ class NamedInstanceLauncher {
   Future<InstanceLaunchResult> launch(
     String name, {
     Map<String, Object?>? preferences,
-    List<String> urlHistory = const [],
+    String? outputRoot,
   }) async {
     if (!Platform.isWindows) throw UnsupportedError('自定义进程名多开目前仅支持 Windows');
     final filename = instanceExecutableName(name);
@@ -161,7 +162,6 @@ class NamedInstanceLauncher {
     final copied = preferences == null
         ? <String, dynamic>{}
         : Map<String, dynamic>.from(jsonDecode(jsonEncode(preferences)) as Map);
-    final history = List<String>.of(urlHistory.take(20));
     final source = sourceExecutable.parent;
     final requiredFiles = [
       sourceExecutable,
@@ -180,6 +180,26 @@ class NamedInstanceLauncher {
 
     await storageRoot.create(recursive: true);
     final allowedRoot = await storageRoot.resolveSymbolicLinks();
+    // Outputs live outside the disposable runtime, and are created lazily by
+    // the first download/export. Never put a child inside another child profile.
+    final results = Directory(
+      outputRoot ?? _join(storageRoot.parent.path, 'results'),
+    ).absolute;
+    final stem = filename.substring(0, filename.length - 4);
+    final group = Directory(_join(results.path, stem));
+    await _checkOutputPath(group, allowedRoot);
+    final now = DateTime.now();
+    final stamp = now
+        .toIso8601String()
+        .split('.')
+        .first
+        .replaceAll(RegExp('[-:]'), '')
+        .replaceFirst('T', '_');
+    final suffix = _random
+        .nextInt(0x100000000)
+        .toRadixString(16)
+        .padLeft(8, '0');
+    final output = _join(group.path, '${stamp}_$suffix');
     final token =
         '${DateTime.now().microsecondsSinceEpoch}_${pid}_${_random.nextInt(0x100000000).toRadixString(16)}';
     final workspace = Directory(_join(allowedRoot, token));
@@ -197,8 +217,6 @@ class NamedInstanceLauncher {
       await lease.lock(FileLock.exclusive);
       final runtime = await Directory(_join(workspace.path, 'bundle')).create();
       final profile = await Directory(_join(workspace.path, 'profile'))
-          .create();
-      final downloads = await Directory(_join(profile.path, 'downloads'))
           .create();
       final executable = await sourceExecutable.copy(
         _join(runtime.path, filename),
@@ -227,7 +245,8 @@ class NamedInstanceLauncher {
       final settings = copied['settings'] is Map
           ? Map<String, dynamic>.from(copied['settings'] as Map)
           : <String, dynamic>{};
-      settings['saveDir'] = downloads.path;
+      settings['saveDir'] = output;
+      copied['instanceOutputRoot'] = results.path;
       // Copying one fixed local-port range across processes causes avoidable bind collisions.
       // A user who needs capture ranges can assign a separate range in the new window.
       settings['bindOn'] = false;
@@ -235,8 +254,6 @@ class NamedInstanceLauncher {
       copied['version'] = 2;
       await File(_join(profile.path, 'settings.json'))
           .writeAsString(jsonEncode(copied), flush: true);
-      await File(_join(profile.path, 'url_history.json'))
-          .writeAsString(jsonEncode(history), flush: true);
       final processId = await _startProcess(executable.path, runtime.path);
       // The running executable now protects the workspace by itself.
       await _release(lease);
@@ -247,11 +264,33 @@ class NamedInstanceLauncher {
         processId: processId,
         executablePath: executable.path,
         profileDirectory: profile.path,
+        outputDirectory: output,
       );
     } catch (_) {
       await _release(lease);
       if (created) await _cleanFailedWorkspace(workspace, allowedRoot);
       rethrow;
+    }
+  }
+
+  // Resolve the nearest existing ancestor without creating empty output trees.
+  static Future<void> _checkOutputPath(
+    Directory group,
+    String runtimeRoot,
+  ) async {
+    var parent = group;
+    while (!await parent.exists()) {
+      if (await FileSystemEntity.type(parent.path, followLinks: false) !=
+              FileSystemEntityType.notFound ||
+          parent.parent.path == parent.path) {
+        throw FileSystemException('多开保存目录不可用，请检查设置', parent.path);
+      }
+      parent = parent.parent;
+    }
+    final path = (await parent.resolveSymbolicLinks()).toLowerCase();
+    final root = runtimeRoot.toLowerCase();
+    if (path == root || path.startsWith('$root${Platform.pathSeparator}')) {
+      throw FileSystemException('不能把测试结果保存到临时实例目录，请更改保存目录', group.path);
     }
   }
 
@@ -331,7 +370,8 @@ class NamedInstanceLauncher {
     final profile = Directory(_join(workspace.path, 'profile'));
     final hasBundle = await _isDir(bundle);
     final hasProfile = await _isDir(profile);
-    final marked = hasBundle &&
+    final marked =
+        hasBundle &&
         await File(_join(bundle.path, DesktopInstance.markerFileName)).exists();
     // Not created by [launch], or still between create() and its lock. (A
     // launch that died mid-copy has a profile but no marker yet: still ours.)
@@ -421,7 +461,8 @@ class NamedInstanceLauncher {
   static Future<bool> _inUse(Directory runtime) async {
     await for (final entry in runtime.list(followLinks: false)) {
       final lower = _fileName(entry.path).toLowerCase();
-      if (entry is! File || !(lower.endsWith('.exe') || lower.endsWith('.dll'))) {
+      if (entry is! File ||
+          !(lower.endsWith('.exe') || lower.endsWith('.dll'))) {
         continue;
       }
       try {

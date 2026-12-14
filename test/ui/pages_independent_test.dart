@@ -8,6 +8,7 @@ import 'package:nettest/main.dart';
 import 'package:nettest/ui/app_state.dart';
 
 import '../support/mock_servers.dart';
+import '../support/widget_history.dart';
 
 void main() {
   testWidgets('单连接 and 多连接 run independently, each with its own URL and 停止', (tester) async {
@@ -18,8 +19,7 @@ void main() {
     final base = 'http://127.0.0.1:${mock.httpPort}';
     final st = AppState(settingsDir: dir.path);
     st.single.url = '$base/echo';
-    st.multi.url = '$base/stall'; // sends 2 of 10 body bytes, then waits: 多连接 stays busy until 停止
-    st.mCount = 2;
+    st.replaceMultiUrls(List.filled(2, '$base/stall')); // sends 2 of 10 body bytes, then waits: 多连接 stays busy until 停止
     st.mConc = 2;
     st.multi.keepAlive = false;
     st.settings
@@ -49,7 +49,7 @@ void main() {
     await go('单连接');
     expect(find.text('$base/echo'), findsOneWidget);
     await go('多连接');
-    expect(find.text('$base/stall'), findsOneWidget);
+    expect(find.text('$base/stall'), findsNWidgets(2));
 
     // start 多连接 (long), then 单连接 while it is still running
     await tester.tap(find.text('开始'));
@@ -90,6 +90,7 @@ void main() {
 
     await tester.runAsync(mock.stop);
     st.dispose();
+    await drainHistory(tester, st);
     dir.deleteSync(recursive: true);
   });
 }

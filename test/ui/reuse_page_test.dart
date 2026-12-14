@@ -168,6 +168,7 @@ void main() {
           ),
           'https://repo1.maven.org/maven2/a.jar\nhttps://repo1.maven.org/maven2/b.aar',
         );
+        await tester.pump(); // refresh the count and enable confirmation
         await tester.tap(find.text('确定'));
         await tester.pumpAndSettle();
 

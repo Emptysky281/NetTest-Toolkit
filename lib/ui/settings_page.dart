@@ -32,10 +32,17 @@ class _SettingsPageState extends State<SettingsPage> {
         children: [
           section('URL 历史', [
             Text(
-              '目标 URL 在单连接、多连接、分阶段各页分别填写；三个页面共用这份历史'
-              '（${widget.st.history.length} 条，最多 20 条，运行时自动记入）。',
-              style: const TextStyle(fontSize: 12, color: Colors.black54),
+              '${widget.st.history.length} / 20 条  ·  ${_win ? '所有窗口自动同步，表单各自独立' : '所有测试页共享，运行时自动记录'}',
+              style: const TextStyle(fontSize: 13, color: Colors.black54),
             ),
+            if (_win && !widget.st.desktopInstance.isolated)
+              Check(
+                '主窗口退出时清空共享 URL 历史',
+                widget.st.clearHistoryOnExit,
+                (v) => set(() => widget.st.clearHistoryOnExit = v),
+              )
+            else if (_win)
+              const Text('退出清理策略由主窗口设置，关闭本窗口不会清空历史。'),
             TextButton.icon(
               onPressed: widget.st.history.isEmpty
                   ? null
@@ -43,7 +50,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       if (await confirm(
                         context,
                         '清空 URL 历史',
-                        '删除全部 ${widget.st.history.length} 条历史 URL？各页已填写的 URL 不受影响。',
+                        '清空共享的 ${widget.st.history.length} 条历史 URL？所有窗口都会同步，已填写的地址不受影响。',
                       )) {
                         await widget.st.clearHistory();
                       }
@@ -208,22 +215,13 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: TextButton.icon(
                   icon: const Icon(Icons.folder_open, size: 18),
                   label: const Text('打开文件夹'),
-                  onPressed: () async {
-                    final d = s.saveDir.trim();
-                    if (d.isEmpty) return widget.st.toast('保存目录为空');
-                    try {
-                      Directory(d).createSync(recursive: true);
-                      await Process.run('explorer', [d]);
-                    } catch (e) {
-                      widget.st.toast('无法打开: $e');
-                    }
-                  },
+                  onPressed: widget.st.openOutputFolder,
                 ),
               ),
             const SizedBox(height: 4),
             Text(
               _win
-                  ? '默认在「文档\\NetTest\\downloads」；多连接/多请求追加 _c连接ID_r序号；中途断开存为 *.incomplete。'
+                  ? '此目录用于正文下载和导出。多开结果按进程名、启动时间分组；中断的下载标记为 *.incomplete。'
                   : '默认在 Android/data/com.nettest.nettest/files/downloads，可用文件管理器或 adb pull 取出；'
                         '多连接/多请求追加 _c连接ID_r序号；中途断开存为 *.incomplete。',
               style: const TextStyle(fontSize: 12, color: Colors.black54),

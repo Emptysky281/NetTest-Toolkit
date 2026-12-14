@@ -209,6 +209,14 @@ class LogPage extends StatefulWidget {
 class _LogPageState extends State<LogPage> {
   /// Bumped to reset the retention dropdown after a cancelled change.
   int _keepRev = 0;
+  static const _sources = <String, LogSrc?>{
+    '全部': null,
+    '单连接': LogSrc.single,
+    '多连接': LogSrc.multi,
+    '连接复用': LogSrc.reuse,
+    '分阶段': LogSrc.step,
+  };
+  String _filter = '全部';
 
   Future<void> _setKeep(int keep) async {
     final st = widget.st;
@@ -230,6 +238,7 @@ class _LogPageState extends State<LogPage> {
   @override
   Widget build(BuildContext context) {
     final st = widget.st;
+    final source = _sources[_filter];
     void toggle(VoidCallback f) {
       setState(f);
       st.logVersion.value++;
@@ -240,6 +249,13 @@ class _LogPageState extends State<LogPage> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           child: wrapRow([
+            Drop(
+              '日志来源',
+              _filter,
+              _sources.keys.toList(),
+              (v) => setState(() => _filter = v),
+              width: 118,
+            ),
             Check(
               '显示载荷',
               st.showPayload,
@@ -272,19 +288,27 @@ class _LogPageState extends State<LogPage> {
                 itemLabel: (n) => '$n 条',
               ),
             ),
-            TextButton(onPressed: st.saveLog, child: const Text('保存日志')),
-            TextButton(onPressed: st.clearLog, child: const Text('清空')),
+            TextButton(
+              onPressed: () => st.saveLog(source),
+              child: const Text('保存日志'),
+            ),
+            TextButton(
+              onPressed: () => st.clearLog(source),
+              child: Text(source == null ? '清空全部' : '清空当前来源'),
+            ),
             ValueListenableBuilder(
               valueListenable: st.logVersion,
               builder: (c, _, _) => Text(
-                '${st.logs.length} 条${st.logs.length >= st.logKeep ? '（已达上限，只保留最近 ${st.logKeep} 条）' : ''}',
+                '${st.logsFor(source).length} 条${st.logsFor(source).length >= st.logKeep ? '（已达上限，只保留最近 ${st.logKeep} 条）' : ''}',
                 style: const TextStyle(fontSize: 12, color: Colors.black54),
               ),
             ),
           ]),
         ),
         const Divider(height: 1),
-        Expanded(child: LogView(st)),
+        Expanded(
+          child: LogView(st, src: source, key: ValueKey(source)),
+        ),
       ],
     );
   }

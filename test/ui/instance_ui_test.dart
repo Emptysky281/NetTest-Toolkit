@@ -12,16 +12,14 @@ class _Launcher extends NamedInstanceLauncher {
   Completer<InstanceLaunchResult> gate = Completer<InstanceLaunchResult>();
   final names = <String>[];
   final preferences = <Map<String, Object?>?>[];
-  final histories = <List<String>>[];
   @override
   Future<InstanceLaunchResult> launch(
     String name, {
     Map<String, Object?>? preferences,
-    List<String> urlHistory = const [],
+    String? outputRoot,
   }) {
     names.add(name);
     this.preferences.add(preferences);
-    histories.add(List.of(urlHistory));
     return gate.future;
   }
 
@@ -31,6 +29,7 @@ class _Launcher extends NamedInstanceLauncher {
       processId: 4242,
       executablePath: 'C:/isolated/bundle/${names.last}',
       profileDirectory: 'C:/isolated/profile',
+      outputDirectory: 'C:/results/worker/test',
     ),
   );
 
@@ -204,7 +203,7 @@ void main() {
           launcher.preferences.single!['single'] as Map,
           containsPair('url', 'https://parent.example/'),
         );
-        expect(launcher.histories.single, ['https://history.example/']);
+        expect(find.textContaining('URL 历史始终'), findsOneWidget);
         launcher.succeed();
         await tester.pumpAndSettle();
         expect(st.launchingInstance, isFalse);
@@ -238,7 +237,7 @@ void main() {
       st.single.url = 'https://must-not-copy.example/';
       st.history.add('http://history.example/');
       await _open(tester);
-      await tester.tap(find.text('复制当前设置与 URL 历史'));
+      await tester.tap(find.text('复制当前设置与表单'));
       await tester.pump();
       await tester.enterText(
         find.byKey(const ValueKey('instance-process-name')),
@@ -247,7 +246,7 @@ void main() {
       await tester.tap(find.text('启动新实例'));
       await tester.pump();
       expect(launcher.preferences.single, isNull);
-      expect(launcher.histories.single, isEmpty);
+      expect(find.textContaining('URL 历史始终'), findsOneWidget);
       launcher.succeed();
       await tester.pumpAndSettle();
     } finally {

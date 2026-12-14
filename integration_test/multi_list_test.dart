@@ -24,9 +24,8 @@ void main() {
     final dir = Directory.systemTemp.createTempSync('nettest-it-multi-');
     final st = AppState(settingsDir: dir.path)
       // Each connection receives part of the body, then waits: rows stay put.
-      ..multi.url = 'http://127.0.0.1:${mock.httpPort}/stall'
+      ..replaceMultiUrls(List.filled(120, 'http://127.0.0.1:${mock.httpPort}/stall'))
       ..multi.keepAlive = false
-      ..mCount = 120
       ..mConc = 120
       ..mStagger = 0.03;
     st.settings

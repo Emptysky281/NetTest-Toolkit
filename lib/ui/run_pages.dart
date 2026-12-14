@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../core/runner.dart';
 import 'app_state.dart';
+import 'theme.dart';
+import 'url_list_editor.dart';
 import 'widgets.dart';
 
 /// HTTP request options shared by single and multi pages.
@@ -60,23 +62,68 @@ class _HttpOptsFormState extends State<HttpOptsForm> {
               width: 100,
             ),
         ]),
-        const SizedBox(height: 10),
-        TextIn(
-          '附加请求头(每行一个，可覆盖默认)',
-          o.headers,
-          (v) => o.headers = v,
-          lines: 3,
-          mono: true,
-          hint: 'User-Agent: curl/8.0',
+        if (o == widget.st.multi && o.keepAlive)
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text(
+              '保持 0 秒时连接会一直保留，直到停止或对端断开。空闲连接不占并发上限。',
+              style: TextStyle(fontSize: 12, color: Colors.black54),
+            ),
+          ),
+        RequestContent(widget.st, o),
+      ],
+    );
+  }
+}
+
+/// Keep optional HTTP data out of the main flow, but never hide configured
+/// headers or a request body without indicating that they will be sent.
+class RequestContent extends StatefulWidget {
+  const RequestContent(this.st, this.fields, {super.key});
+  final AppState st;
+  final RequestFields fields;
+  @override
+  State<RequestContent> createState() => _RequestContentState();
+}
+
+class _RequestContentState extends State<RequestContent> {
+  bool get _configured =>
+      widget.fields.headers.isNotEmpty || widget.fields.payload.isNotEmpty;
+  late bool _expanded = _configured;
+
+  @override
+  Widget build(BuildContext context) {
+    final o = widget.fields;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TextButton.icon(
+          onPressed: () => setState(() => _expanded = !_expanded),
+          icon: Icon(
+            _expanded ? Icons.expand_less : Icons.expand_more,
+            size: 18,
+          ),
+          label: Text('请求头与正文${!_expanded && _configured ? ' · 已设置' : ''}'),
         ),
-        const SizedBox(height: 10),
-        PayloadField(
-          widget.st,
-          r'自定义载荷(作为请求正文发送，支持 \r \n \t \xNN)',
-          o.payload,
-          (v) => o.payload = v,
-          hint: 'k1=v1&k2=v2，右侧按钮选历史',
-        ),
+        if (_expanded) ...[
+          const SizedBox(height: 6),
+          TextIn(
+            '附加请求头（每行一个）',
+            o.headers,
+            (v) => o.headers = v,
+            lines: 3,
+            mono: true,
+            hint: 'User-Agent: curl/8.0',
+          ),
+          const SizedBox(height: 10),
+          PayloadField(
+            widget.st,
+            r'自定义载荷（正文，支持 \r \n \t \xNN）',
+            o.payload,
+            (v) => o.payload = v,
+            hint: '留空不发正文，右侧按钮选历史',
+          ),
+        ],
       ],
     );
   }
@@ -105,6 +152,11 @@ class SinglePage extends StatelessWidget {
           HttpOptsForm(st, st.single),
           const SizedBox(height: 4),
           _NoTlsCheck(st, single: true),
+          const Divider(height: 28),
+          ValueListenableBuilder(
+            valueListenable: st.singleResult,
+            builder: (_, row, _) => _ResultSummary(row),
+          ),
         ],
       ),
     ),
@@ -130,6 +182,109 @@ class SinglePage extends StatelessWidget {
       ]),
     ),
   );
+}
+
+class _ResultSummary extends StatelessWidget {
+  const _ResultSummary(this.row);
+  final RowData? row;
+  @override
+  Widget build(BuildContext context) {
+    final r = row;
+    final metrics = [
+      ('DNS', r?.dns),
+      ('TCP', r?.tcp),
+      ('首字节', r?.ttfb),
+      ('状态码', r?.codes),
+      ('已发送', r?.tx),
+      ('已接收', r?.rx),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Icon(Icons.insights_rounded, color: kSeed, size: 19),
+            const SizedBox(width: 8),
+            const Text('连接概览', style: TextStyle(fontWeight: FontWeight.w600)),
+            const Spacer(),
+            Text(
+              r?.status ?? '尚未开始',
+              style: TextStyle(
+                color: r == null
+                    ? kMuted
+                    : r.error.isEmpty
+                    ? kSeed
+                    : Colors.red.shade700,
+                fontSize: 12,
+              ),
+            ),
+          ],
+        ),
+        if (r != null)
+          Text(
+            r.url,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: mono(size: 12, color: kMuted),
+          ),
+        const SizedBox(height: 12),
+        Container(
+          decoration: BoxDecoration(
+            color: kBg,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Column(
+            children: [
+              for (final (i, group) in [
+                metrics.take(3),
+                metrics.skip(3),
+              ].indexed) ...[
+                Row(
+                  children: [
+                    for (final (name, value) in group)
+                      Expanded(
+                        child: Column(
+                          children: [
+                            Text(
+                              name,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: kMuted,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Tooltip(
+                              message: value ?? '等待连接',
+                              child: Text(
+                                value ?? '—',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: mono(
+                                  size: 14,
+                                  color: kInk,
+                                ).copyWith(fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+                if (i == 0)
+                  const Divider(height: 20, indent: 14, endIndent: 14),
+              ],
+            ],
+          ),
+        ),
+        if (r != null && r.error.isNotEmpty)
+          SelectableText(
+            r.error,
+            style: TextStyle(color: Colors.red.shade700, fontSize: 12),
+          ),
+      ],
+    );
+  }
 }
 
 /// "Send right after the TCP handshake, no TLS" option, shared by the single and multi pages.
@@ -169,55 +324,56 @@ class _NoTlsCheckState extends State<_NoTlsCheck> {
 }
 
 class MultiPage extends StatefulWidget {
-  const MultiPage(this.st, {super.key});
+  const MultiPage(this.st, {super.key, this.editorKey});
+  final GlobalKey<UrlListEditorState>? editorKey;
   final AppState st;
   @override
   State<MultiPage> createState() => _MultiPageState();
 }
 
 class _MultiPageState extends State<MultiPage> {
+  late final _addresses = widget.editorKey ?? GlobalKey<UrlListEditorState>();
+
+  void _start() {
+    final st = widget.st;
+    st.runMulti(
+      context,
+      onInvalid: (index) {
+        setState(() => st.setPanelCollapsed('multi', false));
+        _addresses.currentState?.showIssue(index);
+      },
+    );
+  }
+
+  String _summary() {
+    final st = widget.st;
+    final targets = st.effectiveMultiUrls().toSet()..remove('');
+    return [
+      '${st.multi.method} ${targets.length > 1 ? '${targets.length} 个不同 URL' : _urlOrHint(st.mUrlAt(0))}',
+      '${st.mCount} 个连接',
+      '并发 ${st.mConc}',
+      if (st.multi.requests > 1) '每连接 ${st.multi.requests} 个请求',
+      if (st.multi.keepAlive) 'keep-alive',
+      if (st.mNoTls) '不做 TLS',
+    ].join(' · ');
+  }
+
   @override
   Widget build(BuildContext context) {
     final st = widget.st;
     return SplitPage(
       st: st,
       logSrc: LogSrc.multi,
-      // phone: keep most of the height for the connection list; desktop: show all options without scrolling
-      maxFraction: MediaQuery.sizeOf(context).width >= 800 ? 0.48 : 0.32,
-      summary: () => [
-        '${st.multi.method} ${st.mSameUrl ? _urlOrHint(st.multi.url) : '每条连接单独设置 URL'}',
-        '${st.mCount} 个连接',
-        '并发 ${st.mConc}',
-        if (st.multi.requests > 1) '每连接 ${st.multi.requests} 个请求',
-        if (st.multi.keepAlive) 'keep-alive',
-        if (st.mNoTls) '不做 TLS',
-      ].join(' · '),
+      maxFraction: MediaQuery.sizeOf(context).width >= 800 ? 0.52 : 0.42,
+      summary: _summary,
       top: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            PageUrl(
-              st,
-              st.multi.url,
-              (v) => st.multi.url = v.trim(),
-              hint: '各连接默认用这个；也可在下方为每条连接单独设置',
-            ),
-            const SizedBox(height: 10),
-            HttpOptsForm(st, st.multi),
-            const SizedBox(height: 10),
-            _MultiUrls(st),
-            const SizedBox(height: 10),
+            UrlListEditor(st, key: _addresses),
+            const Divider(height: 28),
             wrapRow([
-              NumField(
-                '连接总数',
-                st.mCount,
-                (v) => setState(() => st.mCount = v.toInt()),
-                isInt: true,
-                min: 1,
-                max: 5000,
-                width: 90,
-              ),
               NumField(
                 '并发上限',
                 st.mConc,
@@ -240,17 +396,9 @@ class _MultiPageState extends State<MultiPage> {
                 (v) => setState(() => st.mVerbose = v),
               ),
             ]),
+            const SizedBox(height: 10),
+            HttpOptsForm(st, st.multi),
             _NoTlsCheck(st, single: false),
-            if (st.multi.keepAlive)
-              const Padding(
-                padding: EdgeInsets.only(top: 6),
-                child: Text(
-                  '勾选 keep-alive 后，请求完成的连接保持打开，并在列表里实时显示状态（持续/空闲，纯被动读取，不发探测包）。'
-                  '「保持(s)」> 0 时到时关闭；为 0 时一直保持，直到点「停止」或服务器主动断开（会显示为「对端断开」及存活时长）。'
-                  '保持中的空闲连接不占「并发上限」。',
-                  style: TextStyle(fontSize: 12, color: Colors.black54),
-                ),
-              ),
           ],
         ),
       ),
@@ -261,7 +409,7 @@ class _MultiPageState extends State<MultiPage> {
           children: [
             wrapRow([
               FilledButton.icon(
-                onPressed: st.multiBusy ? null : () => st.runMulti(context),
+                onPressed: st.multiBusy ? null : _start,
                 icon: const Icon(Icons.play_arrow),
                 label: const Text('开始'),
               ),
@@ -304,10 +452,9 @@ class _RunSummaryState extends State<RunSummary> {
 
   @override
   Widget build(BuildContext context) {
-    const mono = TextStyle(fontSize: 11.5, fontFamily: 'monospace');
+    final metricsStyle = mono(size: 11.5);
     final text = widget.summary['text'] as String? ?? '';
-    final short =
-        widget.summary['short'] as String? ?? text.split('\n').first;
+    final short = widget.summary['short'] as String? ?? text.split('\n').first;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -319,13 +466,13 @@ class _RunSummaryState extends State<RunSummary> {
                 short,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: mono,
+                style: metricsStyle,
               ),
             ),
             TextButton(
               style: TextButton.styleFrom(
                 visualDensity: VisualDensity.compact,
-                textStyle: const TextStyle(fontSize: 12),
+                textStyle: Theme.of(context).textTheme.labelMedium,
               ),
               onPressed: () => setState(() => _open = !_open),
               child: Text(_open ? '收起汇总' : '完整汇总'),
@@ -335,144 +482,11 @@ class _RunSummaryState extends State<RunSummary> {
         if (_open)
           ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 160),
-            child: SingleChildScrollView(child: SelectableText(text, style: mono)),
-          ),
-      ],
-    );
-  }
-}
-
-/// Multi mode URL choice: one URL for every connection, or a URL per connection.
-class _MultiUrls extends StatefulWidget {
-  const _MultiUrls(this.st);
-  final AppState st;
-  @override
-  State<_MultiUrls> createState() => _MultiUrlsState();
-}
-
-class _MultiUrlsState extends State<_MultiUrls> {
-  @override
-  Widget build(BuildContext context) {
-    final st = widget.st;
-    final custom = [
-      for (var i = 0; i < st.mCount; i++)
-        if (st.mUrlAt(i).isNotEmpty) i,
-    ].length;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Check(
-          '全部连接使用目标 URL',
-          st.mSameUrl,
-          (v) => setState(() => st.mSameUrl = v),
-        ),
-        if (!st.mSameUrl)
-          Padding(
-            padding: const EdgeInsets.only(left: 8, top: 2),
-            child: wrapRow([
-              Text(
-                '已单独设置 $custom / ${st.mCount} 条，其余用目标 URL',
-                style: const TextStyle(fontSize: 12, color: Colors.black54),
-              ),
-              OutlinedButton.icon(
-                icon: const Icon(Icons.edit_note, size: 18),
-                label: const Text('编辑每条连接的 URL'),
-                onPressed: () async {
-                  await Navigator.of(
-                    context,
-                  ).push(MaterialPageRoute(builder: (_) => MultiUrlEditor(st)));
-                  setState(() {});
-                },
-              ),
-            ]),
-          ),
-      ],
-    );
-  }
-}
-
-/// Full-screen editor for the per-connection URLs (up to 5000 rows, built lazily).
-class MultiUrlEditor extends StatefulWidget {
-  const MultiUrlEditor(this.st, {super.key});
-  final AppState st;
-  @override
-  State<MultiUrlEditor> createState() => _MultiUrlEditorState();
-}
-
-class _MultiUrlEditorState extends State<MultiUrlEditor> {
-  int _gen = 0; // bump to rebuild every row after a bulk change
-
-  void _bulk(String v) => setState(() {
-    for (var i = 0; i < widget.st.mCount; i++) {
-      widget.st.setMUrl(i, v);
-    }
-    _gen++;
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final st = widget.st;
-    final target = st.multi.url.trim();
-    return Scaffold(
-      appBar: AppBar(title: Text('每条连接的 URL（${st.mCount} 条）')),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-            child: Text(
-              '留空的连接使用目标 URL${target.isEmpty ? '（目标 URL 未填写）' : '：$target'}。点输入框右侧箭头可从 URL 历史选择，也可直接输入。',
-              style: const TextStyle(fontSize: 12, color: Colors.black54),
+            child: SingleChildScrollView(
+              child: SelectableText(text, style: metricsStyle),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: wrapRow([
-              TextButton.icon(
-                icon: const Icon(Icons.clear_all, size: 18),
-                label: const Text('全部清空(用目标 URL)'),
-                onPressed: () => _bulk(''),
-              ),
-              TextButton.icon(
-                icon: const Icon(Icons.vertical_align_bottom, size: 18),
-                label: const Text('用 #1 的 URL 填充全部'),
-                onPressed: st.mUrlAt(0).isEmpty
-                    ? null
-                    : () => _bulk(st.mUrlAt(0)),
-              ),
-            ]),
-          ),
-          const Divider(height: 1),
-          Expanded(
-            child: ListView.builder(
-              itemCount: st.mCount,
-              itemBuilder: (c, i) => Padding(
-                key: ValueKey('murl-$_gen-$i'),
-                padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 44,
-                      child: Text(
-                        '#${i + 1}',
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                    Expanded(
-                      child: UrlCombo(st.mUrlAt(i), st.history, (v) {
-                        final wasEmpty = st.mUrlAt(0).isEmpty;
-                        st.setMUrl(i, v);
-                        if (i == 0 && wasEmpty != st.mUrlAt(0).isEmpty) {
-                          setState(() {});
-                        }
-                      }, hint: target.isEmpty ? '填写 URL' : '留空 = $target'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
+      ],
     );
   }
 }
@@ -660,7 +674,27 @@ class _RowsState extends State<_Rows> {
         _paused = false;
         _dragging = false;
         return const Center(
-          child: Text('连接列表', style: TextStyle(color: Colors.black38)),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.hub_outlined, size: 30, color: Color(0xFF8FA7B6)),
+                SizedBox(height: 8),
+                Text(
+                  '连接列表',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF405B6B),
+                  ),
+                ),
+                SizedBox(height: 4),
+                Text(
+                  '开始后在这里查看各连接的状态和耗时',
+                  style: TextStyle(fontSize: 12, color: Colors.black54),
+                ),
+              ],
+            ),
+          ),
         );
       }
       _scheduleFollow();
@@ -686,7 +720,6 @@ class _RowsState extends State<_Rows> {
   );
 
   Widget _row(RowData r) {
-    final st = widget.st;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       child: Column(
@@ -706,26 +739,32 @@ class _RowsState extends State<_Rows> {
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                '状态码 ${r.codes}  成功 ${r.ok}',
-                style: const TextStyle(fontSize: 12),
+              Expanded(
+                child: Tooltip(
+                  message: '状态码 ${r.codes}  成功 ${r.ok}',
+                  child: Text(
+                    '状态码 ${r.codes}  成功 ${r.ok}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
               ),
-              const Spacer(),
               Text(
                 'conn ${r.cid}',
                 style: const TextStyle(fontSize: 11, color: Colors.black45),
               ),
             ],
           ),
-          if (!st.mSameUrl || r.url != st.multi.url.trim())
+          if (r.url.isNotEmpty)
             Text(
               r.url,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 11.5, color: Colors.indigo),
+              style: const TextStyle(fontSize: 11.5, color: kSeed),
             ),
           Text(
             'DNS ${r.dns}  TCP ${r.tcp}  代理 ${r.proxy}  TTFB ${r.ttfb}  ↑${r.tx} ↓${r.rx}  ${r.speed}',
-            style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+            style: mono(size: 11.5),
           ),
           if (r.status == '保持中' ||
               r.status == '已建立' ||

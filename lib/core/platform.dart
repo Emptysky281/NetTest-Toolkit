@@ -194,8 +194,6 @@ class Native {
   }
 
   static Future<String> defaultSaveDir() async {
-    final profile = _win ? DesktopInstance.current.profileDirectory : null;
-    if (profile != null) return '$profile${Platform.pathSeparator}downloads';
     Directory? base;
     if (Platform.isAndroid) base = await getExternalStorageDirectory();
     if (_win) {

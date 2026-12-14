@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' show AppExitResponse;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../core/http.dart';
@@ -13,6 +14,7 @@ import '../core/platform.dart';
 import '../core/proxy.dart';
 import '../core/runner.dart';
 import '../core/session.dart';
+import '../core/url_history.dart';
 import '../core/util.dart';
 import '../core/win_dialog.dart';
 
@@ -117,8 +119,15 @@ class Settings {
   }
 }
 
-class HttpOpts {
-  /// Target URL of this page (单连接 / 多连接 each have their own).
+mixin RequestFields {
+  String headers = '';
+
+  /// Custom request body; escapes like \r \n \xNN are decoded before sending.
+  String payload = '';
+}
+
+class HttpOpts with RequestFields {
+  /// Single target. Older multi profiles also stored their default here.
   String url = '';
   String method = 'GET';
   bool keepAlive = true;
@@ -126,13 +135,8 @@ class HttpOpts {
   double interval = 0, hold = 0;
   bool split = false;
   double splitDelay = 0.2;
-  String headers = '';
-
-  /// Custom request body; escapes like \r \n \xNN are decoded before sending.
-  String payload = '';
-
-  HttpJob job(Settings s) => HttpJob(
-    url.trim(),
+  HttpJob job(Settings s, {String? target}) => HttpJob(
+    target ?? url.trim(),
     method: method.trim().toUpperCase().isEmpty
         ? 'GET'
         : method.trim().toUpperCase(),
@@ -181,7 +185,7 @@ class HttpOpts {
 /// Which page produced a log entry. The 日志 page shows every entry; each function page shows only its own.
 enum LogSrc { single, multi, reuse, step }
 
-class ReuseOpts {
+class ReuseOpts with RequestFields {
   /// Multiple resource URLs to send sequentially over a single kept-alive TCP/TLS connection.
   final List<String> urls = ['', ''];
   String method = 'GET';
@@ -191,8 +195,6 @@ class ReuseOpts {
   bool closeOnLast = false;
   bool split = false;
   double splitDelay = 0.2;
-  String headers = '';
-  String payload = '';
   bool noTls = false;
 
   String urlAt(int i) => i >= 0 && i < urls.length ? urls[i] : '';
@@ -394,15 +396,16 @@ class AppState {
   /// platform calls that only make sense on a real device.
   AppState({
     String? settingsDir,
+    String? historyDir,
     this.instanceLauncher,
     DesktopInstance? desktopInstance,
   }) : desktopInstance = desktopInstance ?? DesktopInstance.current {
     if (settingsDir != null) {
       usePrefsFile(settingsDir);
       settings.saveDir = settingsDir;
-      _historyReady = _loadHistory(settingsDir);
+      _historyJobs = _loadHistory(historyDir ?? settingsDir);
     } else {
-      _historyReady = _loadHistory();
+      _historyJobs = _loadHistory(historyDir);
       Native.defaultSaveDir().then(
         (d) {
           if (_disposed) return;
@@ -416,7 +419,13 @@ class AppState {
     }
     _timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
       _flush();
-      if (++_ticks % 10 == 0) savePrefs(); // autosave once a second, only writes when something changed
+      if (++_ticks % 10 == 0 && !_exiting) {
+        savePrefs();
+        if (supportsNamedInstances &&
+            (settingsDir == null || historyDir != null)) {
+          unawaited(refreshHistory());
+        }
+      }
     });
   }
 
@@ -424,6 +433,27 @@ class AppState {
   final DesktopInstance desktopInstance;
   bool launchingInstance = false;
   int _nextInstance = 2;
+  String _inheritedOutputRoot = '';
+  String _initialInstanceDir = '';
+
+  String get instanceOutputRoot {
+    if (_inheritedOutputRoot.isNotEmpty) return _inheritedOutputRoot;
+    final base = settings.saveDir.trim();
+    return base.isEmpty
+        ? ''
+        : '${Directory(base).absolute.path}${Platform.pathSeparator}多开';
+  }
+
+  Future<void> openOutputFolder([String? path]) async {
+    try {
+      final dir = path ?? settings.saveDir.trim();
+      if (dir.isEmpty) return toast('请先在设置中填写保存目录');
+      final folder = await Directory(dir).absolute.create(recursive: true);
+      await Process.run('explorer.exe', [folder.path]);
+    } catch (e) {
+      toast('无法打开保存目录：$e');
+    }
+  }
 
   bool get supportsNamedInstances => Platform.isWindows;
   String get suggestedInstanceName {
@@ -442,7 +472,8 @@ class AppState {
   final multi = HttpOpts();
   final reuse = ReuseOpts();
   final step = StepOpts();
-  int mCount = 10, mConc = 10;
+  static const maxConnections = 5000;
+  int mCount = 2, mConc = 10;
   double mStagger = 0;
   bool mVerbose = false;
 
@@ -452,11 +483,8 @@ class AppState {
   /// Same option for the single-connection page.
   bool sNoTls = false;
 
-  /// Multi mode: true = every connection uses the target URL; false = per-connection URLs in [mUrls].
-  bool mSameUrl = true;
-
-  /// Per-connection URLs (index 0 = connection #1). Blank = use the target URL. Kept even beyond
-  /// [mCount] so lowering and raising the count does not lose entries.
+  /// Shrinking the count temporarily hides the tail, so editing the number
+  /// digit by digit does not destroy the rest of the list.
   final List<String> mUrls = [];
 
   String mUrlAt(int i) => i < mUrls.length ? mUrls[i] : '';
@@ -468,27 +496,64 @@ class AppState {
     mUrls[i] = v.trim();
   }
 
-  /// URL actually used by each of the [mCount] connections (blank per-connection entries fall back to the target).
-  List<String> effectiveMultiUrls() => [
-    for (var i = 0; i < mCount; i++)
-      mSameUrl || mUrlAt(i).isEmpty ? multi.url.trim() : mUrlAt(i),
-  ];
+  void addMultiRow() {
+    if (mCount >= maxConnections) return;
+    if (mCount < mUrls.length) {
+      mUrls.insert(mCount, '');
+      if (mUrls.length > maxConnections) mUrls.removeLast();
+    }
+    mCount++;
+  }
+
+  void removeMultiRow(int index) {
+    if (mCount <= 1 || index < 0 || index >= mCount) return;
+    if (index < mUrls.length) mUrls.removeAt(index);
+    mCount--;
+  }
+
+  List<String> effectiveMultiUrls() => List.generate(mCount, mUrlAt);
+
+  void replaceMultiUrls(List<String> urls) {
+    if (urls.isEmpty || urls.length > maxConnections) {
+      throw const FormatException('连接总数应为 1～5000');
+    }
+    mUrls
+      ..clear()
+      ..addAll(urls.map((s) => s.trim()));
+    mCount = mUrls.length;
+  }
+
+  ({int index, String message})? multiIssue(List<String> urls) {
+    final checked = <String>{};
+    for (var i = 0; i < urls.length; i++) {
+      if (!checked.add(urls[i])) continue;
+      try {
+        parseUrl(urls[i]);
+      } on FormatException catch (e) {
+        return (index: i, message: '连接 #${i + 1}：${e.message}');
+      }
+    }
+    return null;
+  }
 
   /// Loads the last-used settings before the first frame (form fields read their value only once),
   /// and saves them again whenever the app leaves the foreground.
   static Future<AppState> create() async {
     final st = AppState();
     await st.loadPrefs();
-    await st._historyReady;
+    await st.flushHistory();
     st._life = AppLifecycleListener(
       onStateChange: (s) {
-        if (s != AppLifecycleState.resumed) st.savePrefs();
+        if (s == AppLifecycleState.resumed) {
+          unawaited(st.refreshHistory());
+        } else {
+          st.savePrefs();
+        }
       },
       // Windows: closing the window ends the process without any lifecycle change, so save here
       // (the window close goes through this exit request).
       onExitRequested: () async {
-        st.savePrefs();
-        await st.flushHistory();
+        await st.prepareExit();
         return AppExitResponse.exit;
       },
     );
@@ -508,6 +573,9 @@ class AppState {
   /// Everything the user can set on the pages, persisted as settings.json in the app documents dir.
   Map<String, Object?> prefs() => {
     'version': 2,
+    'clearHistoryOnExit': clearHistoryOnExit,
+    if (_inheritedOutputRoot.isNotEmpty)
+      'instanceOutputRoot': _inheritedOutputRoot,
     'settings': settings.toJson(),
     'single': single.toJson(),
     'multi': multi.toJson(),
@@ -519,7 +587,7 @@ class AppState {
     'mVerbose': mVerbose,
     'mNoTls': mNoTls,
     'sNoTls': sNoTls,
-    'mSameUrl': mSameUrl,
+    'mSameUrl': false, // Older clients should also read the explicit rows.
     'mUrls': _trimmedUrls(),
     'showHex': showHex,
     'showPayload': showPayload,
@@ -534,6 +602,11 @@ class AppState {
   void applyPrefs(Map m) {
     Map sub(String k) => m[k] is Map ? m[k] as Map : const {};
     settings.fromJson(sub('settings'));
+    clearHistoryOnExit = _rd(m, 'clearHistoryOnExit', true);
+    if (desktopInstance.isolated) {
+      _inheritedOutputRoot = _rd(m, 'instanceOutputRoot', '');
+      _initialInstanceDir = settings.saveDir;
+    }
     final legacy = Settings.legacyUrl(sub('settings'));
     single.fromJson(sub('single'));
     multi.fromJson(sub('multi'));
@@ -547,19 +620,27 @@ class AppState {
       }
       if (step.url.isEmpty) step.url = legacy;
     }
-    mCount = _rd(m, 'mCount', mCount);
-    mConc = _rd(m, 'mConc', mConc);
+    mCount = _rd(m, 'mCount', mCount).clamp(1, maxConnections);
+    mConc = _rd(m, 'mConc', mConc).clamp(1, 1000);
     mStagger = _rd(m, 'mStagger', mStagger);
     mVerbose = _rd(m, 'mVerbose', mVerbose);
     mNoTls = _rd(m, 'mNoTls', mNoTls);
     sNoTls = _rd(m, 'sNoTls', sNoTls);
-    mSameUrl = _rd(m, 'mSameUrl', mSameUrl);
+    // Materialize the old single target / blank fallback once. A blank edited
+    // afterwards must never silently send a request to a hidden address.
+    final target = multi.url.trim();
+    final same = _rd(m, 'mSameUrl', target.isNotEmpty);
     final mu = m['mUrls'];
+    mUrls.clear();
     if (mu is List) {
-      mUrls
-        ..clear()
-        ..addAll(mu.take(5000).map((x) => x is String ? x.trim() : ''));
+      mUrls.addAll(
+        mu.take(maxConnections).map((x) => x is String ? x.trim() : ''),
+      );
     }
+    for (var i = 0; i < mCount; i++) {
+      if (same || mUrlAt(i).isEmpty) setMUrl(i, target);
+    }
+    multi.url = '';
     showHex = _rd(m, 'showHex', showHex);
     showPayload = _rd(m, 'showPayload', showPayload);
     autoscroll = _rd(m, 'autoscroll', autoscroll);
@@ -662,73 +743,90 @@ class AppState {
     } catch (_) {}
   }
 
-  /// Recently used URLs; serialize writes so independently running pages cannot
-  /// race file truncation or resurrect entries after 清空.
+  // URL suggestions are shared; page inputs, credentials, and other settings
+  // are still per profile. Android keeps its original persistent history.
   final List<String> history = [];
-  File? _historyFile;
-  late final Future<void> _historyReady;
-  Future<void> _historyWrites = Future<void>.value();
+  final historyVersion = ValueNotifier(0);
+  UrlHistoryStore? _historyStore;
+  late Future<void> _historyJobs;
+  bool _refreshPending = false, _exiting = false;
+  String? _historyError;
+  bool clearHistoryOnExit = true;
+  Future<void>? _exitJob;
 
-  Future<void> _loadHistory([String? directory]) async {
+  Future<void> _loadHistory(String? directory) async {
     try {
-      final base = directory ?? await Native.dataDir();
-      _historyFile = File('$base${Platform.pathSeparator}url_history.json');
-      if (_historyFile!.existsSync()) {
-        final v = jsonDecode(await _historyFile!.readAsString());
-        if (v is List) history.addAll(v.whereType<String>().take(20));
-      }
-    } catch (_) {}
+      final base = directory ?? await Native.applicationDataDir();
+      final store = _historyStore = UrlHistoryStore(base);
+      if (store.file.existsSync()) _publishHistory(await store.read());
+    } catch (e) {
+      note('无法读取 URL 历史：$e');
+    }
+  }
+
+  void _publishHistory(List<String> next) {
+    if (_disposed || listEquals(history, next)) return;
+    history
+      ..clear()
+      ..addAll(next);
+    historyVersion.value++;
     _notifyStatus();
   }
 
-  Future<void> _persistHistory() {
-    final file = _historyFile;
-    if (file == null) return Future<void>.value();
-    final text = jsonEncode(history);
-    _historyWrites = _historyWrites
-        .then((_) async {
-          await file.parent.create(recursive: true);
-          final tmp = File('${file.path}.tmp');
-          await tmp.writeAsString(text, flush: true);
-          await tmp.rename(file.path);
-        })
-        .catchError((Object e, StackTrace st) {
-          note('URL 历史保存失败: $e');
-        });
-    return _historyWrites;
+  Future<void> _historyJob(
+    Future<List<String>> Function(UrlHistoryStore) operation,
+  ) {
+    _historyJobs = _historyJobs.then((_) async {
+      final store = _historyStore;
+      if (store == null) return;
+      try {
+        _publishHistory(await operation(store));
+        _historyError = null;
+      } catch (e) {
+        if (_historyError != e.toString()) note('URL 历史同步失败：$e');
+        _historyError = e.toString();
+      }
+    });
+    return _historyJobs;
+  }
+
+  Future<void> refreshHistory() {
+    if (_disposed || _exiting || _refreshPending) return _historyJobs;
+    _refreshPending = true;
+    return _historyJob((store) => store.read())
+        .whenComplete(() => _refreshPending = false);
   }
 
   Future<void> rememberUrl(String url) => rememberUrls([url]);
 
-  Future<void> rememberUrls(Iterable<String> urls) async {
+  Future<void> rememberUrls(Iterable<String> urls) {
     final entries = urls
         .map((url) => url.trim())
         .where((url) => url.isNotEmpty)
         .toList();
-    if (entries.isEmpty) return;
-    await _historyReady;
-    if (_disposed) return;
-    for (final url in entries) {
-      history.remove(url);
-      history.insert(0, url);
+    if (_disposed || _exiting || entries.isEmpty) return _historyJobs;
+    return _historyJob((store) => store.update(entries));
+  }
+
+  Future<void> flushHistory() => _historyJobs;
+
+  Future<void> clearHistory() {
+    if (_disposed || _exiting) return _historyJobs;
+    return _historyJob((store) => store.update(const [], clear: true));
+  }
+
+  Future<void> prepareExit() => _exitJob ??= _finishExit();
+
+  Future<void> _finishExit() async {
+    _exiting = true;
+    savePrefs();
+    final mainWindow = supportsNamedInstances && !desktopInstance.isolated;
+    if (mainWindow && clearHistoryOnExit) {
+      await _historyJob((store) => store.update(const [], clear: true));
+    } else {
+      await flushHistory();
     }
-    if (history.length > 20) history.removeRange(20, history.length);
-    _notifyStatus();
-    await _persistHistory();
-  }
-
-  Future<void> flushHistory() async {
-    await _historyReady;
-    await _historyWrites;
-  }
-
-  Future<void> clearHistory() async {
-    await _historyReady;
-    if (_disposed) return;
-    history.clear();
-    _notifyStatus();
-    // Keep the file object alive: later runs must still persist new URLs.
-    await _persistHistory();
+    if (mainWindow) await cleanInstances();
   }
 
   final logs = <LogItem>[];
@@ -736,6 +834,7 @@ class AppState {
   final rowsVersion = ValueNotifier(0);
   final reuseRowsVersion = ValueNotifier(0);
   final status = ValueNotifier(0); // running state, summary, step state
+  final singleResult = ValueNotifier<RowData?>(null);
   final rows = <int, RowData>{};
   final reuseRows = <int, ReuseRowData>{};
   ReuseConnInfo? reuseConn;
@@ -746,8 +845,8 @@ class AppState {
   int logKeep = logKeepDefault;
   int totalLogs = 0;
 
-  /// Dragged page layout, as shares of the available height: `<page>.top` = the
-  /// options panel's maximum, `<page>.mid` = the list's share of list + log.
+  /// Per-page fractions for the options height, list/log split and column
+  /// width. `<page>.columns` chooses stacked (0) or side-by-side (1).
   final Map<String, double> layout = {};
 
   /// Pages whose options panel is collapsed to a one-line summary.
@@ -845,7 +944,11 @@ class AppState {
     for (final item in batch) {
       final e = item.e, src = item.src;
       if (e.kind == 'row') {
-        if (src != LogSrc.multi) continue; // only the 多连接 table shows rows
+        if (src == LogSrc.single) {
+          singleResult.value = e.data as RowData;
+          continue;
+        }
+        if (src != LogSrc.multi) continue;
         final r = e.data as RowData;
         rows[r.idx] = r;
         rowsChanged = true;
@@ -912,10 +1015,9 @@ class AppState {
     }
     if (launchingInstance) throw StateError('正在准备新实例，请稍候');
     final filename = instanceExecutableName(name);
+    final root = instanceOutputRoot;
+    if (root.isEmpty) throw const FormatException('请先在设置中填写保存目录');
     final snapshot = copySettings ? prefs() : null;
-    final historySnapshot = copySettings
-        ? List<String>.of(history)
-        : <String>[];
     launchingInstance = true;
     _notifyStatus();
     try {
@@ -923,12 +1025,12 @@ class AppState {
       final result = await launcher.launch(
         filename,
         preferences: snapshot,
-        urlHistory: historySnapshot,
+        outputRoot: root,
       );
       _nextInstance++;
       note(
         '已启动多开进程 ${result.processName}（PID ${result.processId}）\n'
-        '独立配置：${result.profileDirectory}\n程序：${result.executablePath}',
+        '测试结果：${result.outputDirectory}\n临时配置：${result.profileDirectory}',
       );
       toast('已启动 ${result.processName}（PID ${result.processId}）');
       return result;
@@ -1003,7 +1105,6 @@ class AppState {
   }
 
   // ---------------------------------------------------------------- actions
-  /// True (after telling the user) when no target URL is filled in.
   /// True (after telling the user) when [url] is empty.
   bool _noUrl(String url) {
     if (url.trim().isNotEmpty) return false;
@@ -1090,25 +1191,25 @@ class AppState {
     }
   }
 
-  Future<void> runMulti(BuildContext context) async {
+  Future<void> runMulti(
+    BuildContext context, {
+    ValueChanged<int>? onInvalid,
+  }) async {
     if (_disposed || _checkBusy(multiBusy)) return;
     final epoch = ++_multiEpoch;
     _multiStarting = true;
     _notifyStatus();
     try {
       final urls = effectiveMultiUrls();
-      final missing = urls.indexWhere((u) => u.isEmpty);
-      if (missing >= 0) {
-        toast(
-          mSameUrl
-              ? '请先在本页填写目标 URL'
-              : '连接 #${missing + 1} 没有 URL：请填写，或在本页填写目标 URL',
-        );
+      final issue = multiIssue(urls);
+      if (issue != null) {
+        onInvalid?.call(issue.index);
+        toast(issue.message);
+        _enqueue(Ev(0, 'err', issue.message), LogSrc.multi);
         return;
       }
       final distinct = urls.toSet().toList();
-      if (distinct.any((url) => !_validUrl(url, LogSrc.multi))) return;
-      final job = multi.job(settings);
+      final job = multi.job(settings, target: urls.first);
       final proxy = settings.proxy.copy();
       final br = settings.bindRange, savePath = settings.savePath;
       final count = mCount, concurrency = mConc, stagger = mStagger;
@@ -1177,7 +1278,8 @@ class AppState {
         String host,
         int port,
         List<String> otherHosts,
-      }) resolved;
+      })
+      resolved;
       try {
         resolved = resolveReuseUrls(reuse.urls);
       } catch (e) {
@@ -1186,7 +1288,9 @@ class AppState {
         _enqueue(Ev(0, 'err', msg), LogSrc.reuse);
         return;
       }
-      if (resolved.otherHosts.isNotEmpty && context != null && context.mounted) {
+      if (resolved.otherHosts.isNotEmpty &&
+          context != null &&
+          context.mounted) {
         final go = await confirm(
           context,
           '不同主机名确认',
@@ -1266,6 +1370,7 @@ class AppState {
     if (src == LogSrc.multi) {
       multiRunner = r;
     } else {
+      singleResult.value = null;
       singleRunner = r;
     }
     r.start();
@@ -1534,9 +1639,10 @@ class AppState {
 
   // ---------------------------------------------------------------- export
   Future<String> _outDir() async {
-    final d = settings.saveDir.isNotEmpty
+    final base = settings.saveDir.isNotEmpty
         ? settings.saveDir
-        : await Native.defaultSaveDir();
+        : _initialInstanceDir;
+    final d = base.isNotEmpty ? base : await Native.defaultSaveDir();
     await Directory(d).create(recursive: true);
     return d;
   }
@@ -1548,6 +1654,7 @@ class AppState {
   }
 
   Future<void> exportCsv() async {
+    _flush();
     if (rows.isEmpty) {
       toast('表格为空');
       return;
@@ -1562,23 +1669,17 @@ class AppState {
     if (lastSummary != null) {
       sb.writeln();
       sb.writeln(
-        'URL,${q(multi.url)},出站,${q((await settings.proxy.resolved()).describe())}',
+        '不同 URL 数,${rows.values.map((r) => r.url).toSet().length},出站,${q(multiRunner?.proxy.describe() ?? settings.proxy.describe())}',
       );
       for (final l in (lastSummary!['text'] as String).split('\n')) {
         sb.writeln(q(l.trim()));
       }
     }
-    final f = await _savePath('导出 CSV', 'multi_${_stamp()}.csv', 'csv', (
-      'CSV',
-      '*.csv',
-    ));
-    if (f == null) return;
-    await f.writeAsString(sb.toString());
-    note('已导出 CSV -> ${f.path}', LogSrc.multi);
-    toast('已导出 ${f.path}');
+    await _writeExport('multi', 'csv', sb.toString, LogSrc.multi);
   }
 
   Future<void> exportReuseCsv() async {
+    _flush();
     if (reuseRows.isEmpty) {
       toast('表格为空');
       return;
@@ -1593,66 +1694,72 @@ class AppState {
     if (lastReuseSummary != null) {
       sb.writeln();
       sb.writeln(
-        '出站,${q((await settings.proxy.resolved()).describe())}',
+        '出站,${q(reuseRunner?.proxy.describe() ?? settings.proxy.describe())}',
       );
       for (final l in (lastReuseSummary!['text'] as String).split('\n')) {
         sb.writeln(q(l.trim()));
       }
     }
-    final f = await _savePath('导出 CSV', 'reuse_${_stamp()}.csv', 'csv', (
-      'CSV',
-      '*.csv',
-    ));
-    if (f == null) return;
-    await f.writeAsString(sb.toString());
-    note('已导出 CSV -> ${f.path}', LogSrc.reuse);
-    toast('已导出 ${f.path}');
+    await _writeExport('reuse', 'csv', sb.toString, LogSrc.reuse);
   }
 
-  Future<void> saveLog() async {
-    final f = await _savePath('保存日志', 'nettest_${_stamp()}.log', 'log', (
-      '日志',
-      '*.log',
-    ));
-    if (f == null) return;
-    await f.writeAsString(
-      logs.map((l) => formatLine(l, hex: showHex, payload: true)).join('\n'),
+  Future<void> saveLog([LogSrc? source]) async {
+    _flush();
+    final entries = List<LogItem>.of(logsFor(source));
+    if (entries.isEmpty) return toast('当前没有可保存的日志');
+    final hex = showHex;
+    final prefix = source == null ? 'nettest' : 'nettest_${source.name}';
+    await _writeExport(
+      prefix,
+      'log',
+      () =>
+          entries.map((l) => formatLine(l, hex: hex, payload: true)).join('\n'),
+      source,
     );
-    toast('已保存 ${f.path}');
   }
 
-  /// Windows: a "save as" dialog starting in the save folder with [name] filled in (null = cancelled).
-  /// Android: [name] in the save folder directly, as before.
-  Future<File?> _savePath(
-    String title,
-    String name,
+  Future<void> _writeExport(
+    String prefix,
     String ext,
-    (String, String) filter,
+    String Function() contents,
+    LogSrc? source,
   ) async {
-    final dir = await _outDir();
-    if (!Platform.isWindows) return File('$dir${Platform.pathSeparator}$name');
+    final csv = ext == 'csv';
+    final name = '${prefix}_${_stamp()}.$ext';
     try {
-      final path = await windowsSaveDialog(
-        title: title,
-        windowTitle: desktopInstance.windowTitle,
-        initialDir: dir,
-        fileName: name,
-        defaultExt: ext,
-        filter: [filter, ('所有文件', '*.*')],
-      );
-      return path == null || path.isEmpty ? null : File(path);
-    } catch (_) {
-      return File(
-        '$dir${Platform.pathSeparator}$name',
-      ); // dialog unavailable: keep the old behaviour
+      final dir = await _outDir();
+      final path = Platform.isWindows
+          ? await windowsSaveDialog(
+              title: csv ? '导出 CSV' : '保存日志',
+              windowTitle: desktopInstance.windowTitle,
+              initialDir: dir,
+              fileName: name,
+              defaultExt: ext,
+              filter: [(csv ? 'CSV' : '日志', '*.$ext'), ('所有文件', '*.*')],
+            )
+          : '$dir${Platform.pathSeparator}$name';
+      if (path == null || path.isEmpty) return;
+      await File(path).writeAsString(contents());
+      if (csv) note('已导出 CSV -> $path', source);
+      toast('已保存 $path');
+    } catch (e) {
+      final msg = '保存失败，请检查目录或文件权限：$e';
+      _enqueue(Ev(0, 'err', msg), source);
+      toast(msg);
     }
   }
 
-  /// 清空 on the 日志 page: everything, including each page's view.
-  void clearLog() {
-    logs.clear();
-    for (final l in pageLogs.values) {
-      l.clear();
+  /// Drain pending events first so old entries cannot reappear on the next tick.
+  void clearLog([LogSrc? source]) {
+    _flush();
+    if (source == null) {
+      logs.clear();
+      for (final items in pageLogs.values) {
+        items.clear();
+      }
+    } else {
+      logs.removeWhere((item) => item.src == source);
+      pageLogs[source]!.clear();
     }
     logVersion.value++;
   }

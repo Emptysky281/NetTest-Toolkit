@@ -2,35 +2,21 @@ import 'package:flutter/material.dart';
 
 import '../core/runner.dart';
 import 'app_state.dart';
+import 'theme.dart';
 import 'run_pages.dart';
+import 'url_list_editor.dart';
 import 'widgets.dart';
 
 /// Single kept-alive TCP/TLS connection sending multiple resource URLs in sequence.
 class ReusePage extends StatefulWidget {
-  const ReusePage(this.st, {super.key});
+  const ReusePage(this.st, {super.key, this.editorKey});
+  final GlobalKey<UrlListEditorState>? editorKey;
   final AppState st;
   @override
   State<ReusePage> createState() => _ReusePageState();
 }
 
 class _ReusePageState extends State<ReusePage> {
-  int _gen = 0; // bumped when URL rows are structurally changed
-
-  void _bump(VoidCallback fn) => setState(() {
-    fn();
-    _gen++;
-  });
-
-  Future<void> _pasteDialog() async {
-    final res = await showDialog<(String, bool)>(
-      context: context,
-      builder: (_) => const _PasteUrlsDialog(),
-    );
-    if (res != null && res.$1.trim().isNotEmpty && mounted) {
-      _bump(() => widget.st.reuse.setUrlsFromText(res.$1, append: res.$2));
-    }
-  }
-
   String _summary() {
     final o = widget.st.reuse;
     final urls = o.nonEmptyUrls();
@@ -59,131 +45,8 @@ class _ReusePageState extends State<ReusePage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            ValueListenableBuilder(
-              valueListenable: st.status,
-              builder: (c, _, _) => Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  wrapRow([
-                    Text(
-                      '复用请求链接（${o.nonEmptyUrls().length} 条有效）',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 13,
-                      ),
-                    ),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.add, size: 16),
-                      label: const Text('添加链接'),
-                      onPressed: () => _bump(() => o.addUrl()),
-                    ),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.content_paste, size: 16),
-                      label: const Text('批量粘贴'),
-                      onPressed: _pasteDialog,
-                    ),
-                    TextButton.icon(
-                      icon: const Icon(Icons.clear_all, size: 16),
-                      label: const Text('清空'),
-                      onPressed: () => _bump(o.clearUrls),
-                    ),
-                  ]),
-                  const SizedBox(height: 8),
-                  for (var i = 0; i < o.urls.length; i++)
-                    Padding(
-                      key: ValueKey('reuse-url-$_gen-$i'),
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: MediaQuery.sizeOf(context).width < 600
-                                ? 28
-                                : 34,
-                            child: Text(
-                              '#${i + 1}',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                                fontSize: 12.5,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: UrlCombo(
-                              o.urls[i],
-                              st.history,
-                              (v) {
-                                final wasEmpty = o.urls[i].trim().isEmpty;
-                                o.setUrl(i, v);
-                                if (wasEmpty != o.urls[i].trim().isEmpty) {
-                                  setState(() {});
-                                }
-                              },
-                              label: i == 0 ? '链接 #1（决定建连目标）' : '链接 #${i + 1}',
-                              hint: i == 0
-                                  ? 'https://host/path1'
-                                  : '同主机完整 URL，或 /path2',
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: '上移',
-                            visualDensity: VisualDensity.compact,
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(
-                              minWidth: 32,
-                              minHeight: 32,
-                            ),
-                            iconSize: 18,
-                            onPressed: i > 0
-                                ? () => _bump(() => o.moveUrl(i, -1))
-                                : null,
-                            icon: const Icon(Icons.arrow_upward),
-                          ),
-                          IconButton(
-                            tooltip: '下移',
-                            visualDensity: VisualDensity.compact,
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(
-                              minWidth: 32,
-                              minHeight: 32,
-                            ),
-                            iconSize: 18,
-                            onPressed: i < o.urls.length - 1
-                                ? () => _bump(() => o.moveUrl(i, 1))
-                                : null,
-                            icon: const Icon(Icons.arrow_downward),
-                          ),
-                          IconButton(
-                            tooltip: '删除此行',
-                            visualDensity: VisualDensity.compact,
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(
-                              minWidth: 32,
-                              minHeight: 32,
-                            ),
-                            iconSize: 18,
-                            onPressed: o.urls.length > 1
-                                ? () => _bump(() => o.removeUrl(i))
-                                : null,
-                            icon: const Icon(Icons.close),
-                          ),
-                        ],
-                      ),
-                    ),
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2, left: 4),
-                    child: Text(
-                      '本页目标地址独立设置，不影响其他页面；建立单条 TCP/TLS 连接并保持 keep-alive 依次请求下列资源，右侧箭头可选共用 URL 历史。\n'
-                      '出站方式：${st.settings.proxy.mode}（可在「设置」页修改）',
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        color: Colors.black54,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 10),
+            UrlListEditor(st, reuse: true, key: widget.editorKey),
+            const Divider(height: 28),
             wrapRow([
               Drop(
                 '方法',
@@ -225,11 +88,7 @@ class _ReusePageState extends State<ReusePage> {
                 o.closeOnLast,
                 (v) => setState(() => o.closeOnLast = v),
               ),
-              Check(
-                '请求分段发送',
-                o.split,
-                (v) => setState(() => o.split = v),
-              ),
+              Check('请求分段发送', o.split, (v) => setState(() => o.split = v)),
               if (o.split)
                 NumField(
                   '段间延迟(s)',
@@ -239,23 +98,7 @@ class _ReusePageState extends State<ReusePage> {
                   width: 100,
                 ),
             ]),
-            const SizedBox(height: 10),
-            TextIn(
-              '附加请求头(每行一个，可覆盖默认)',
-              o.headers,
-              (v) => o.headers = v,
-              lines: 2,
-              mono: true,
-              hint: 'User-Agent: curl/8.0',
-            ),
-            const SizedBox(height: 10),
-            PayloadField(
-              st,
-              r'自定义载荷(作为请求正文发送，支持 \r \n \t \xNN)',
-              o.payload,
-              (v) => o.payload = v,
-              hint: '留空不发正文，右侧按钮选历史',
-            ),
+            RequestContent(st, o),
             const SizedBox(height: 4),
             Check(
               '仅 TCP 握手后直接发请求（不做 TLS 握手）',
@@ -381,10 +224,7 @@ class _ReusePanel extends StatelessWidget {
                 ),
               ],
             ),
-            Text(
-              endpoint,
-              style: small.copyWith(fontFamily: 'monospace'),
-            ),
+            Text(endpoint, style: mono()),
             Text(
               '请求 ${info.done}/${info.total}',
               style: small.copyWith(fontWeight: FontWeight.w600),
@@ -462,13 +302,7 @@ class _ReusePanel extends StatelessWidget {
                                     color: col,
                                   ),
                                 ),
-                                Text(
-                                  'HTTP ${r.code}',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    fontFamily: 'monospace',
-                                  ),
-                                ),
+                                Text('HTTP ${r.code}', style: mono(size: 12)),
                                 Text(
                                   'TTFB ${r.ttfb}',
                                   style: const TextStyle(
@@ -505,11 +339,7 @@ class _ReusePanel extends StatelessWidget {
                               r.url,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                fontFamily: 'monospace',
-                                color: Colors.black87,
-                              ),
+                              style: mono(size: 11.5, color: Colors.black87),
                             ),
                             if (r.savedFile.isNotEmpty)
                               Text(
@@ -538,72 +368,5 @@ class _ReusePanel extends StatelessWidget {
         ],
       );
     },
-  );
-}
-
-class _PasteUrlsDialog extends StatefulWidget {
-  const _PasteUrlsDialog();
-  @override
-  State<_PasteUrlsDialog> createState() => _PasteUrlsDialogState();
-}
-
-class _PasteUrlsDialogState extends State<_PasteUrlsDialog> {
-  final _ctrl = TextEditingController();
-  bool _append = false;
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('批量粘贴链接'),
-    content: SizedBox(
-      width: 560,
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              '每行一个 URL（自动忽略空行）。除第 1 条外，也可直接写以 / 开头的相对路径。',
-              style: TextStyle(fontSize: 12, color: Colors.black54),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _ctrl,
-              maxLines: 8,
-              minLines: 4,
-              autofocus: true,
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
-              decoration: const InputDecoration(
-                hintText:
-                    'https://example.com/resource1.jar\nhttps://example.com/resource2.aar',
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Check(
-              '追加到现有列表末尾（不勾选则替换）',
-              _append,
-              (v) => setState(() => _append = v),
-            ),
-          ],
-        ),
-      ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('取消'),
-      ),
-      FilledButton(
-        onPressed: () => Navigator.pop(context, (_ctrl.text, _append)),
-        child: const Text('确定'),
-      ),
-    ],
   );
 }

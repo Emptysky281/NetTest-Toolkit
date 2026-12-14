@@ -58,6 +58,7 @@ app.*.map.json
 /settings.json.tmp
 /url_history.json
 /url_history.json.tmp
+/url_history.json.lock
 /instances/
 /downloads/
 *.pcap

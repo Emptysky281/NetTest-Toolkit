@@ -94,7 +94,7 @@ void main() {
     final st = AppState(settingsDir: dir.path);
     await st.loadPrefs();
     expect(st.single.url, '');
-    expect(st.mCount, 10);
+    expect(st.mCount, 2);
     st.mCount = 11;
     st.savePrefs();
     expect((jsonDecode(file.readAsStringSync()) as Map)['mCount'], 11);
@@ -133,15 +133,16 @@ void main() {
         'settings': {'url': 'http://old.shared/x', 'timeout': 5},
         'step': {'url': 'http://step.own/y'},
       });
-    expect([a.single.url, a.multi.url, a.step.url], ['http://old.shared/x', 'http://old.shared/x', 'http://step.own/y'],
+    expect([a.single.url, a.mUrlAt(0), a.step.url], ['http://old.shared/x', 'http://old.shared/x', 'http://step.own/y'],
         reason: 'a page that already has its own URL keeps it');
     expect(a.settings.timeout, 5);
     final saved = a.prefs();
     expect((saved['settings'] as Map).containsKey('url'), isFalse, reason: 'the shared URL is not written back');
-    expect((saved['multi'] as Map)['url'], 'http://old.shared/x');
+    expect((saved['multi'] as Map)['url'], isEmpty);
+    expect(saved['mUrls'], List.filled(a.mCount, 'http://old.shared/x'));
     a.dispose();
     final c = AppState(settingsDir: dir.path)..applyPrefs({'settings': {'url': oldDefaultUrl}});
-    expect([c.single.url, c.multi.url, c.step.url], ['', '', ''], reason: 'the old built-in example is not migrated');
+    expect([c.single.url, c.mUrlAt(0), c.step.url], ['', '', ''], reason: 'the old built-in example is not migrated');
     c.dispose();
   });
 
@@ -176,31 +177,32 @@ void main() {
     expect((jsonDecode(file.readAsStringSync()) as Map)['payloadHistory'], isEmpty);
   });
 
-  test('per-connection URLs: fallback, validation input, persisted, trailing blanks trimmed', () async {
+  test('old target and individual overrides become explicit editable rows', () async {
     final a = AppState(settingsDir: dir.path);
     await a.loadPrefs();
-    expect(a.mSameUrl, isTrue, reason: 'default: every connection uses the target URL');
-    expect(a.mNoTls, isFalse, reason: 'default: https connections do the TLS handshake');
+    expect(a.effectiveMultiUrls(), ['', '']);
+    expect(a.mNoTls, isFalse);
     expect(a.sNoTls, isFalse);
-    a.multi.url = 'http://target/t';
-    a.mCount = 4;
-    a.setMUrl(0, ' http://a/1 ');
-    a.setMUrl(2, 'http://c/3');
-    a.setMUrl(7, ''); // beyond the count, blank
-    expect(a.effectiveMultiUrls(), List.filled(4, 'http://target/t'), reason: 'same-URL switch on');
-    a.mSameUrl = false;
+    final old = {
+      'multi': {'url': 'http://target/t'},
+      'mCount': 4,
+      'mSameUrl': true,
+      'mUrls': [' http://a/1 ', '', 'http://c/3'],
+    };
+    a.applyPrefs(old);
+    expect(a.effectiveMultiUrls(), List.filled(4, 'http://target/t'));
+    a.applyPrefs({...old, 'mSameUrl': false});
     expect(a.effectiveMultiUrls(), ['http://a/1', 'http://target/t', 'http://c/3', 'http://target/t']);
-    a.multi.url = '';
-    expect(a.effectiveMultiUrls()[1], '', reason: 'blank row + no target URL is caught before running');
+    a.setMUrl(1, '');
+    a.setMUrl(3, '');
+    expect(a.multiIssue(a.effectiveMultiUrls())?.index, 1);
     a.savePrefs();
     a.dispose();
     final saved = jsonDecode(file.readAsStringSync()) as Map;
     expect(saved['mUrls'], ['http://a/1', '', 'http://c/3'], reason: 'trailing blanks are not stored');
-
     final b = AppState(settingsDir: dir.path);
     await b.loadPrefs();
-    expect(b.mSameUrl, isFalse);
-    expect([for (var i = 0; i < 4; i++) b.mUrlAt(i)], ['http://a/1', '', 'http://c/3', '']);
+    expect(b.effectiveMultiUrls(), ['http://a/1', '', 'http://c/3', '']);
     b.dispose();
   });
 

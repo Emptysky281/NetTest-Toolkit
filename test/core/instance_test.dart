@@ -172,7 +172,7 @@ void main() {
     },
   );
 
-  test('cloned settings, histories, downloads and local ports are independently seeded', () async {
+  test('cloned settings do not copy shared history into temporary profiles', () async {
     final f = await _Fixture.create();
     final preferences = <String, Object?>{
       'version': 2,
@@ -190,7 +190,6 @@ void main() {
         .launch(
           'probe_B.exe',
           preferences: preferences,
-          urlHistory: ['https://one.example/', 'https://two.example/'],
         );
     final copied = jsonDecode(
       await File('${result.profileDirectory}/settings.json').readAsString(),
@@ -198,21 +197,11 @@ void main() {
     expect(copied['single']['url'], 'https://single.example/path');
     expect(copied['settings']['proxy']['mode'], 'socks5');
     expect(copied['settings']['bindOn'], isFalse);
-    expect(
-      copied['settings']['saveDir'],
-      '${result.profileDirectory}${Platform.pathSeparator}downloads',
-    );
-    expect(
-      Directory(copied['settings']['saveDir'] as String).existsSync(),
-      isTrue,
-    );
-    expect(
-      jsonDecode(
-        await File('${result.profileDirectory}/url_history.json')
-            .readAsString(),
-      ),
-      ['https://one.example/', 'https://two.example/'],
-    );
+    expect(copied['settings']['saveDir'], result.outputDirectory);
+    expect(Directory(result.outputDirectory).parent.path, endsWith('probe_B'));
+    expect(Directory(result.outputDirectory).existsSync(), isFalse,
+        reason: 'no empty result folders when nothing is saved');
+    expect(File('${result.profileDirectory}/url_history.json').existsSync(), isFalse);
     expect(
       jsonEncode(preferences),
       before,
@@ -221,7 +210,7 @@ void main() {
   });
 
   test(
-    'fresh instances do not inherit the parent options or URL history',
+    'fresh instances do not copy parent options or create a private history',
     () async {
       final f = await _Fixture.create();
       final result = await f.launcher((_, _) async => 45).launch('fresh');
@@ -230,13 +219,7 @@ void main() {
       ) as Map;
       expect(prefs['single'], isNull);
       expect(prefs['settings']['bindOn'], isFalse);
-      expect(
-        jsonDecode(
-          await File('${result.profileDirectory}/url_history.json')
-              .readAsString(),
-        ),
-        isEmpty,
-      );
+      expect(File('${result.profileDirectory}/url_history.json').existsSync(), isFalse);
     },
   );
 
@@ -388,6 +371,31 @@ void main() {
     );
   });
 
+  test('same-name sessions and nested instances keep outputs outside cleanup', () async {
+    final f = await _Fixture.create();
+    final launcher = f.launcher((_, _) async => 5);
+    final root = Directory('${f.root.path}/自定义 保存/多开').absolute.path;
+    final a = await launcher.launch('worker', outputRoot: root);
+    final b = await launcher.launch('worker', outputRoot: root);
+    expect(a.outputDirectory, isNot(b.outputDirectory));
+    expect(Directory(a.outputDirectory).parent.parent.path, root);
+    final child = AppState(settingsDir: a.profileDirectory, instanceLauncher: launcher,
+        desktopInstance: DesktopInstance.load(executablePath: a.executablePath));
+    await child.loadPrefs();
+    expect(child.settings.saveDir, a.outputDirectory);
+    expect(child.instanceOutputRoot, root);
+    final nested = await child.launchNamedInstance('nested', copySettings: false);
+    expect(Directory(nested.outputDirectory).parent.parent.path, root);
+    child.dispose();
+    final saved = File('${a.outputDirectory}/result.bin')..createSync(recursive: true)..writeAsStringSync('keep');
+    final report = await launcher.cleanClosedInstances(deleteDownloads: true);
+    expect(report.removed, 3);
+    expect(report.deletedFiles, 0);
+    expect(saved.readAsStringSync(), 'keep');
+    expect(Directory(b.outputDirectory).existsSync(), isFalse);
+    await expectLater(launcher.launch('bad', outputRoot: f.storage.path), throwsA(isA<FileSystemException>()));
+  });
+
   test(
     'closed instances lose runtime and settings; downloads stay until deleted on request',
     () async {
@@ -495,6 +503,7 @@ void main() {
       final launcher = f.launcher((_, _) async => 64);
       final result = await launcher.launch('linked');
       // Junctions on Windows: no privileges needed.
+      await Directory('${result.profileDirectory}/downloads').create();
       await Link(
         '${result.profileDirectory}/downloads/link',
       ).create(outside.parent.path);
@@ -559,6 +568,65 @@ void main() {
     skip: !Platform.isWindows,
   );
 
+  test('shared URL history merges concurrent writes, refreshes peers, and clears on main exit only', () async {
+    final f = await _Fixture.create();
+    final launcher = f.launcher((_, _) async => 10);
+    final closed = await launcher.launch('closed');
+    final output = File('${closed.outputDirectory}/result.csv')..createSync(recursive:true)..writeAsStringSync('keep');
+    final main = AppState(settingsDir: f.root.path, historyDir: f.root.path, instanceLauncher: launcher);
+    final child = AppState(settingsDir: f.source.path, historyDir: f.root.path, instanceLauncher: launcher,
+      desktopInstance: DesktopInstance(executablePath:'child.exe',processId:11,profileDirectory:f.source.path));
+    addTearDown(() { main.dispose(); child.dispose(); });
+    const a = 'http://localhost/a', b = 'http://localhost/b';
+    main.single.url = a;
+    child.single.url = b;
+    await Future.wait([main.rememberUrl(a),child.rememberUrl(b)]);
+    await Future.wait([main.refreshHistory(), child.refreshHistory()]);
+    expect(main.history, unorderedEquals([a,b]));
+    expect(child.history, main.history);
+    await child.rememberUrl(a);
+    await Future<void>.delayed(const Duration(milliseconds:1100));
+    await main.flushHistory();
+    expect(main.history,[a,b]);
+    await child.clearHistory();
+    await main.rememberUrl('http://localhost/new');
+    expect(main.history,['http://localhost/new'], reason:'stale window must not restore cleared entries');
+    await child.prepareExit();
+    expect(File(closed.executablePath).existsSync(),isTrue);
+    expect(jsonDecode(await File('${f.root.path}/url_history.json').readAsString()),main.history);
+    final pending = main.rememberUrl(b);
+    await Future.wait([pending,main.prepareExit(),main.prepareExit()]);
+    expect(main.history,isEmpty);
+    expect(jsonDecode(await File('${f.root.path}/url_history.json').readAsString()),isEmpty);
+    expect(main.single.url,a);
+    expect(child.single.url,b);
+    expect(File(closed.executablePath).existsSync(),isFalse);
+    expect(output.readAsStringSync(),'keep');
+  },skip: !Platform.isWindows);
+
+  test('main can retain URLs on exit and surviving child does not restore stale suggestions', () async {
+    final f = await _Fixture.create();
+    final launcher = f.launcher((_, _) async => 10);
+    AppState openMain() => AppState(settingsDir: f.root.path, historyDir: f.root.path, instanceLauncher:launcher);
+    final first = openMain()..clearHistoryOnExit = false;
+    final child = AppState(settingsDir:f.source.path, historyDir:f.root.path, instanceLauncher:launcher,
+      desktopInstance: DesktopInstance(executablePath:'child.exe',processId:11,profileDirectory:f.source.path));
+    final second = openMain();
+    addTearDown(() { first.dispose(); second.dispose(); child.dispose(); });
+    await first.rememberUrl('http://localhost/old');
+    await first.prepareExit();
+    await second.loadPrefs();
+    await child.refreshHistory();
+    expect(second.clearHistoryOnExit, isFalse);
+    expect(child.history, ['http://localhost/old']);
+    second.clearHistoryOnExit = true;
+    await second.prepareExit();
+    await child.refreshHistory();
+    expect(child.history,isEmpty);
+    await child.rememberUrl('http://localhost/new');
+    expect(child.history,['http://localhost/new']);
+  },skip: !Platform.isWindows);
+
   test(
     'each seeded AppState restores and writes only its own persisted settings',
     () async {
@@ -576,8 +644,8 @@ void main() {
           'single': {'url': 'http://b.example/'},
         },
       );
-      final one = AppState(settingsDir: a.profileDirectory),
-          two = AppState(settingsDir: b.profileDirectory);
+      final one = AppState(settingsDir: a.profileDirectory, historyDir: f.root.path),
+          two = AppState(settingsDir: b.profileDirectory, historyDir: f.root.path);
       addTearDown(() {
         one.dispose();
         two.dispose();
@@ -593,12 +661,7 @@ void main() {
         await File('${b.profileDirectory}/settings.json').readAsString(),
       ) as Map;
       expect(second['single']['url'], 'http://b.example/');
-      expect(
-        jsonDecode(
-          await File('${b.profileDirectory}/url_history.json').readAsString(),
-        ),
-        isEmpty,
-      );
+      expect(File('${b.profileDirectory}/url_history.json').existsSync(), isFalse);
       await one.flushHistory();
       await two.flushHistory();
       one.dispose();

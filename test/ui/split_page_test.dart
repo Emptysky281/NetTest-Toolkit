@@ -14,9 +14,9 @@ const _splitBar = ValueKey('split-bar-multi');
 const _list = ValueKey('multi-rows');
 
 AppState _state(Directory dir) => AppState(settingsDir: dir.path)
-  ..multi.url = 'http://127.0.0.1:1/data.bin'
-  ..mCount = 30
-  ..mConc = 5;
+  ..replaceMultiUrls(List.filled(30, 'http://127.0.0.1:1/data.bin'))
+  ..mConc = 5
+  ..setLayout('multi.columns', 0); // Exercise the adjustable stacked layout.
 
 /// Disposes AppState inside the body: its 100 ms timer must be gone before
 /// the test binding checks for pending timers.
@@ -33,7 +33,7 @@ void _desktopTest(
       st.rows[i] = RowData(i)
         ..cid = i
         ..status = '完成'
-        ..url = st.multi.url;
+        ..url = st.mUrlAt(0);
     }
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: MultiPage(st))));
     await _frames(tester);

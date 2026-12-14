@@ -101,10 +101,6 @@ class _NamedInstanceDialogState extends State<_NamedInstanceDialog> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      '新实例会用独立名称的 EXE 启动，例如 nettest_A.exe、nettest_B.exe，不会修改当前运行的进程。',
-                    ),
-                    const SizedBox(height: 14),
                     TextFormField(
                       key: const ValueKey('instance-process-name'),
                       controller: _name,
@@ -133,7 +129,8 @@ class _NamedInstanceDialogState extends State<_NamedInstanceDialog> {
                       contentPadding: EdgeInsets.zero,
                       dense: true,
                       controlAffinity: ListTileControlAffinity.leading,
-                      title: const Text('复制当前设置与 URL 历史'),
+                      title: const Text('复制当前设置与表单'),
+                      subtitle: const Text('URL 历史始终在所有窗口间自动同步'),
                       value: _copySettings,
                       onChanged: busy
                           ? null
@@ -141,16 +138,43 @@ class _NamedInstanceDialogState extends State<_NamedInstanceDialog> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      '各实例的设置、历史、日志与下载目录独立，关闭当前窗口不会关闭其他实例。'
-                      '固定本地端口段默认关闭；如需抓包，请为不同实例设置不重叠的端口段。',
-                      style: TextStyle(fontSize: 12, color: Colors.black54),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      '任务管理器请查看“详细信息”页的 EXE 名称；“进程”页的产品描述仍可能显示 NetTest。',
-                      style: TextStyle(fontSize: 12, color: Colors.black54),
+                      '独立窗口，固定端口段默认关闭。进程名可在任务管理器「详细信息」中查看。',
+                      style: TextStyle(fontSize: 12),
                     ),
                     const SizedBox(height: 12),
+                    Text('测试文件', style: Theme.of(context).textTheme.titleSmall),
+                    const SizedBox(height: 4),
+                    ValueListenableBuilder(
+                      valueListenable: _name,
+                      builder: (_, value, _) {
+                        var stem = '进程名';
+                        try {
+                          final file = instanceExecutableName(value.text);
+                          stem = file.substring(0, file.length - 4);
+                        } on FormatException {
+                          /* Validation is shown on submit. */
+                        }
+                        final root = widget.state.instanceOutputRoot;
+                        return SelectableText(
+                          root.isEmpty
+                              ? '请先在设置中填写保存目录'
+                              : '$root${Platform.pathSeparator}$stem${Platform.pathSeparator}日期_时间_编号',
+                          style: const TextStyle(fontSize: 13),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      '下载、CSV 和日志按启动时间分开保存。关闭实例不会删除，未保存时不建空目录。',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    TextButton.icon(
+                      icon: const Icon(Icons.folder_open, size: 18),
+                      label: const Text('打开多开结果目录'),
+                      onPressed: () => widget.state.openOutputFolder(
+                        widget.state.instanceOutputRoot,
+                      ),
+                    ),
                     _InstanceStorage(widget.state),
                     if (busy) ...[
                       const SizedBox(height: 12),
@@ -207,14 +231,16 @@ class _InstanceStorage extends StatelessWidget {
     if (!await confirm(
       context,
       '删除已关闭实例的下载',
-      '删除 ${r.keptDirs} 个已关闭实例下载目录中的 ${r.keptFiles} 个文件'
+      '仅删除旧版 ${r.keptDirs} 个临时目录中的 ${r.keptFiles} 个下载文件'
           '（${fmtSize(r.keptBytes)}）？运行中的实例不受影响，删除后无法恢复。',
     )) {
       return;
     }
     final done = await state.cleanInstances(deleteDownloads: true);
     if (done != null) {
-      state.toast('已删除 ${done.deletedFiles} 个下载文件，释放 ${fmtSize(done.freedBytes)}');
+      state.toast(
+        '已删除 ${done.deletedFiles} 个下载文件，释放 ${fmtSize(done.freedBytes)}',
+      );
     }
   }
 
@@ -224,8 +250,7 @@ class _InstanceStorage extends StatelessWidget {
     final r = state.instanceStorage;
     final busy = state.cleaningInstances || state.launchingInstance;
     final lines = <String>[
-      '每个实例会复制一份运行文件（约 35 MB）。实例关闭后，它的运行文件和独立设置会自动删除'
-          '（程序启动时、打开本窗口时检查），运行中的实例不受影响。',
+      '主窗口退出时清理已关闭实例的临时程序和设置，保留测试文件。',
       if (state.cleaningInstances && r == null)
         '正在检查已关闭的实例…'
       else if (r != null)
@@ -249,7 +274,7 @@ class _InstanceStorage extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(
-                '已关闭实例保留的下载：${r.keptDirs} 个目录，${r.keptFiles} 个文件，'
+                '旧版实例保留的下载：${r.keptDirs} 个目录，${r.keptFiles} 个文件，'
                 '${fmtSize(r.keptBytes)}（下载文件不会自动删除）',
                 style: small.copyWith(color: Colors.black87),
               ),
@@ -260,7 +285,7 @@ class _InstanceStorage extends StatelessWidget {
               TextButton.icon(
                 onPressed: _openFolder,
                 icon: const Icon(Icons.folder_open, size: 18),
-                label: const Text('打开实例目录'),
+                label: const Text('打开临时目录'),
               ),
               if (r != null && r.keptDirs > 0)
                 TextButton.icon(

@@ -2,6 +2,8 @@
 param(
     [string]$FlutterPath = 'flutter',
     [string]$ReleaseDate = '2026-11-16',
+    [ValidatePattern('^[a-zA-Z0-9_-]{1,24}$')]
+    [string]$Variant,
     [switch]$SkipBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -10,7 +12,8 @@ $root = (Resolve-Path -LiteralPath (Split-Path $PSScriptRoot -Parent)).Path
 $release = Join-Path $root 'build\windows\x64\runner\Release'
 $dist = Join-Path $root 'dist'
 $archive = Join-Path $dist ('archive\windows\' + $date.ToString('yyyy-MM-dd'))
-$zipPath = Join-Path $archive ('NetTest-windows-x64-' + $date.ToString('yyyyMMdd') + '.zip')
+$suffix = if ($Variant) { '-' + $Variant } else { '' }
+$zipPath = Join-Path $archive ('NetTest-windows-x64-' + $date.ToString('yyyyMMdd') + $suffix + '.zip')
 if ((Test-Path -LiteralPath $zipPath) -or (Test-Path -LiteralPath "$zipPath.sha256")) {
     throw "Refusing to overwrite an existing release: $zipPath"
 }
@@ -35,7 +38,7 @@ try {
     # ANSI code page (e.g. GBK), which would corrupt a literal Chinese file name.
     $notesName = (-join [char[]](0x4F7F, 0x7528, 0x8BF4, 0x660E)) + '.md'
     $documents = @{
-        $notesName = (Join-Path $root "docs\releases\$ReleaseDate.md")
+        $notesName = (Join-Path $root "docs\releases\$ReleaseDate$suffix.md")
         'CHANGELOG.md' = (Join-Path $root 'CHANGELOG.md')
         'THIRD_PARTY_NOTICES.md' = (Join-Path $root 'THIRD_PARTY_NOTICES.md')
         'OPENSSL_README.txt' = (Join-Path $root 'windows\openssl\README.txt')

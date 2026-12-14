@@ -24,7 +24,7 @@ class _Harness {
       state.rows[idx] = RowData(idx)
         ..cid = idx
         ..status = status
-        ..url = state.multi.url
+        ..url = state.mUrlAt(idx - 1)
         // Mixed heights, so the lazily built list has to measure late rows.
         ..error = error && idx.isEven ? '连接 #$idx 超时\n第二行说明' : '';
     }
@@ -49,8 +49,7 @@ Future<_Harness> _mount(WidgetTester tester) async {
   addTearDown(() => tester.binding.setSurfaceSize(null));
   final dir = Directory.systemTemp.createTempSync('nettest-multi-rows-');
   final state = AppState(settingsDir: dir.path)
-    ..multi.url = 'http://127.0.0.1:1/'
-    ..mCount = 200;
+    ..replaceMultiUrls(List.filled(200, 'http://127.0.0.1:1/'));
   final h = _Harness(state, dir);
   await tester.pumpWidget(
     MaterialApp(home: Scaffold(body: MultiPage(state))),

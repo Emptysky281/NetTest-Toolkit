@@ -9,6 +9,7 @@ import 'package:nettest/ui/app_state.dart';
 import 'package:nettest/ui/widgets.dart';
 
 import '../support/mock_servers.dart';
+import '../support/widget_history.dart';
 
 void main() {
   testWidgets('each page shows only its own connection log, the 日志 page shows all', (tester) async {
@@ -19,12 +20,11 @@ void main() {
     final st = AppState(settingsDir: dir.path);
     final url = 'http://127.0.0.1:${mock.httpPort}/echo';
     st.single.url = url;
-    st.multi.url = url;
+    st.replaceMultiUrls([url, url]);
     st.step.url = url;
     st.settings
       ..saveOn = false
       ..bindOn = false;
-    st.mCount = 2;
     st.mConc = 2;
     st.multi.keepAlive = false;
     await tester.pumpWidget(NetTestApp(st));
@@ -93,6 +93,7 @@ void main() {
     st.stepSess?.close();
     await tester.runAsync(mock.stop);
     st.dispose();
+    await drainHistory(tester, st);
     dir.deleteSync(recursive: true);
   });
 }
