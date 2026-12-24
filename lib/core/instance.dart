@@ -40,7 +40,12 @@ class DesktopInstance {
     required this.executablePath,
     required this.processId,
     this.profileDirectory,
-  });
+    String? mainExecutable,
+  }) : mainExecutable = mainExecutable ?? executablePath;
+
+  /// The original program, not the current process's disposable bundle.
+  final String mainExecutable;
+  String get historyDirectory => File(mainExecutable).absolute.parent.path;
   final String executablePath;
   final int processId;
   final String? profileDirectory;
@@ -66,7 +71,7 @@ class DesktopInstance {
   }) {
     final executable = File(executablePath ?? Platform.resolvedExecutable)
         .absolute;
-    String? profile;
+    String? profile, mainExecutable;
     if (windows ?? Platform.isWindows) {
       final marker = File(_join(executable.parent.path, markerFileName));
       if (marker.existsSync()) {
@@ -76,7 +81,18 @@ class DesktopInstance {
             metadata['profile'] != '../profile') {
           throw const FormatException('多开实例配置损坏，请从主程序重新创建');
         }
-        // Only this fixed sibling path is accepted, never a path supplied by JSON.
+        final origin = metadata['mainExecutable'];
+        if (origin != null) {
+          // Only a real executable can designate the shared history location.
+          // The profile remains a fixed sibling, never an arbitrary JSON path.
+          if (origin is! String ||
+              !File(origin).isAbsolute ||
+              !origin.toLowerCase().endsWith('.exe') ||
+              !File(origin).existsSync()) {
+            throw const FormatException('找不到多开实例的主程序，请从主程序重新创建');
+          }
+          mainExecutable = origin;
+        }
         profile = Directory(_join(executable.parent.parent.path, 'profile'))
             .absolute
             .path;
@@ -86,6 +102,7 @@ class DesktopInstance {
       executablePath: executable.path,
       processId: processId ?? pid,
       profileDirectory: profile,
+      mainExecutable: mainExecutable,
     );
   }
 }
@@ -162,6 +179,9 @@ class NamedInstanceLauncher {
     final copied = preferences == null
         ? <String, dynamic>{}
         : Map<String, dynamic>.from(jsonDecode(jsonEncode(preferences)) as Map);
+    // Never seed a child with a stale list, even when cloning older prefs.
+    copied.remove('payloadHistory');
+    copied.remove('clearHistoryOnExit');
     final source = sourceExecutable.parent;
     final requiredFiles = [
       sourceExecutable,
@@ -239,7 +259,13 @@ class NamedInstanceLauncher {
       );
       await File(_join(runtime.path, DesktopInstance.markerFileName))
           .writeAsString(
-            jsonEncode({'version': 1, 'profile': '../profile'}),
+            jsonEncode({
+              'version': 1,
+              'profile': '../profile',
+              'mainExecutable': DesktopInstance.load(
+                executablePath: sourceExecutable.path,
+              ).mainExecutable,
+            }),
             flush: true,
           );
       final settings = copied['settings'] is Map

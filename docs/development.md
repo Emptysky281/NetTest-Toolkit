@@ -43,8 +43,8 @@ flutter pub get
 ## Windows 构建和打包
 
 ```powershell
-# 构建并打包工作台版（读取 docs/releases/2026-12-14-workbench.md）
-.\tool\package-windows.ps1 -ReleaseDate 2026-12-14 -Variant workbench
+# 构建并打包便携历史版（读取 docs/releases/2026-12-24.md）
+.\tool\package-windows.ps1 -ReleaseDate 2026-12-24
 
 # 若已经构建好对应的 Windows Release，可在首次打包时追加 -SkipBuild
 ```
@@ -63,7 +63,7 @@ flutter build apk --release --split-per-abi
 
 ## 数据和多开目录
 
-- Windows 应用支持目录下的 `settings.json` 是主窗口偏好，`url_history.json` 为所有窗口共享的 URL 历史。更新时锁定 `url_history.json.lock`，子实例不再创建单独的 URL 历史文件。
+- Windows 应用支持目录下的 `settings.json` 是主窗口偏好。链接、载荷及历史清理选项分别位于主程序 EXE 同目录的 `url_history.json`、`payload_history.json` 和 `history_settings.json`。更新使用独立的 `.lock` 和 `.tmp`，多开及嵌套多开均指向主程序目录。打包脚本只收集根目录的运行文件及 `data/`，避免带入测试历史。
 - `instances/<实例ID>/bundle/` 存放临时运行副本，`profile/` 存放独立设置。测试结果默认位于主窗口保存目录的 `多开/<进程名>/<日期_时间_编号>/`，不随运行副本清理。
 - 主窗口正常退出时按设置清空共享 URL 历史（默认开启），并清理已关闭实例的临时副本。任一窗口启动或打开「多开」时也会检查临时副本。运行中的实例与旧版 `profile/downloads/` 里的下载不会被自动删除。
 - 测试和审核记录保留在本地，不随源码上传；`test/fixtures/` 是明确标注的专用测试材料，不是真实服务密钥。

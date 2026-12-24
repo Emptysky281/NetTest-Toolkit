@@ -234,7 +234,7 @@ class PageUrl extends StatelessWidget {
   final String? hint;
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
-    valueListenable: st.status, // refreshes the history list after a run
+    valueListenable: st.historyVersion,
     builder: (c, _, _) => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -293,7 +293,7 @@ class _UrlComboState extends State<UrlCombo> {
   @override
   void didUpdateWidget(UrlCombo old) {
     super.didUpdateWidget(old);
-    if (widget.value != c.text && widget.value != old.value) {
+    if (widget.value != c.text.trim() && widget.value != old.value) {
       _last = widget.value; // External selection is not a keyboard edit.
       c.text = widget.value;
     }
@@ -390,46 +390,56 @@ class _PayloadFieldState extends State<PayloadField> {
       isDense: true,
       border: const OutlineInputBorder(),
       suffixIcon: ValueListenableBuilder(
-        valueListenable: widget.st.status,
+        valueListenable: widget.st.historyVersion,
         builder: (ctx, _, _) {
           final h = widget.st.payloadHistory;
-          return PopupMenuButton<int>(
-            tooltip: h.isEmpty ? '载荷历史(空)：运行后自动记入' : '从载荷历史选择 (${h.length})',
-            enabled: h.isEmpty == false,
-            icon: const Icon(Icons.history),
-            onSelected: (i) async {
-              if (i >= 0) {
-                _set(widget.st.payloadHistory[i]);
-              } else if (await confirm(
-                context,
-                '清空载荷历史',
-                '删除全部 ${widget.st.payloadHistory.length} 条历史载荷？输入框里的当前内容不受影响。',
-              )) {
-                widget.st.clearPayloadHistory();
-              }
-            },
-            itemBuilder: (_) => [
-              for (var i = 0; i < h.length; i++)
-                PopupMenuItem(
-                  value: i,
-                  child: Text(
-                    h[i].replaceAll('\n', ' '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: mono(size: 13),
+          return MenuAnchor(
+            builder: (context, controller, child) => IconButton(
+              tooltip: h.isEmpty ? '载荷历史(空)：运行后自动记入' : '从载荷历史选择 (${h.length})',
+              onPressed: h.isEmpty
+                  ? null
+                  : () {
+                      if (controller.isOpen) {
+                        controller.close();
+                      } else {
+                        controller.open();
+                      }
+                    },
+              icon: const Icon(Icons.history),
+            ),
+            menuChildren: [
+              // Bind the actual value, never the changing index of a peer's list.
+              for (final value in h)
+                MenuItemButton(
+                  onPressed: () => _set(value),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: min(440.0, MediaQuery.sizeOf(ctx).width - 72),
+                    ),
+                    child: Text(
+                      value.replaceAll('\n', ' '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: mono(size: 13),
+                    ),
                   ),
                 ),
-              const PopupMenuDivider(),
-              const PopupMenuItem(
-                value: -1,
-                child: Row(
-                  children: [
-                    Icon(Icons.delete_outline, size: 18),
-                    SizedBox(width: 8),
-                    Text('清空载荷历史'),
-                  ],
+              if (h.isEmpty)
+                const MenuItemButton(child: Text('载荷历史为空'))
+              else
+                MenuItemButton(
+                  leadingIcon: const Icon(Icons.delete_outline, size: 18),
+                  onPressed: () async {
+                    if (await confirm(
+                      context,
+                      '清空载荷历史',
+                      '清空所有窗口的载荷历史？已填写的正文不会改变。',
+                    )) {
+                      await widget.st.clearPayloadHistory();
+                    }
+                  },
+                  child: const Text('清空载荷历史'),
                 ),
-              ),
             ],
           );
         },

@@ -42,6 +42,56 @@ Future<void> _go(WidgetTester tester, String label) async {
 
 void main() {
   testWidgets(
+    'open history panel and payload menu track peer writes without changing drafts',
+    (tester) async {
+      final st = await _mount(tester);
+      final peer = AppState(settingsDir: st.settings.saveDir);
+      try {
+        Future<void> publish(Future<void> Function() change) async {
+          change();
+          await drainHistory(tester, peer);
+          st.refreshHistory();
+          await drainHistory(tester, st);
+          await tester.pumpAndSettle();
+        }
+
+        const first = 'http://localhost/old', second = 'http://localhost/new';
+        await publish(() => peer.rememberUrl(first));
+        await tester.tap(find.text('链接历史'));
+        await tester.pumpAndSettle();
+        await drainHistory(tester, st);
+        await publish(() => peer.rememberUrl(second));
+        expect(find.text(second), findsOneWidget);
+        await tester.tap(find.text(second));
+        await tester.pumpAndSettle();
+        expect(st.single.url, second);
+        await tester.tap(find.text('请求头与正文'));
+        await tester.pumpAndSettle();
+        final body = find.descendant(
+          of: find.byType(PayloadField),
+          matching: find.byType(TextField),
+        );
+        await tester.enterText(body, 'draft');
+        await publish(() => peer.rememberPayload('first body'));
+        await tester.tap(find.byTooltip('从载荷历史选择 (1)'));
+        await tester.pumpAndSettle();
+        await publish(() => peer.rememberPayload('new body'));
+        expect(st.single.payload, 'draft');
+        expect(find.text('new body'), findsOneWidget);
+        await tester.tap(find.text('new body'));
+        await tester.pumpAndSettle();
+        expect(st.single.payload, 'new body');
+        expect(st.single.url, second);
+        expect(st.singleRunner, isNull);
+      } finally {
+        peer.dispose();
+        st.dispose();
+      }
+    },
+    skip: !Platform.isWindows,
+  );
+
+  testWidgets(
     'history drawer filters and fills the current form without auto-starting',
     (tester) async {
       final st = await _mount(tester);

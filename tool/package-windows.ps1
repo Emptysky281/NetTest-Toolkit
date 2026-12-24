@@ -49,10 +49,17 @@ try {
     }
     New-Item -ItemType Directory -Path $archive -Force | Out-Null
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::CreateFromDirectory($release, $zipPath,
-        [IO.Compression.CompressionLevel]::Optimal, $false)
-    $zip = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Update)
+    # The release executable may already have been run locally. Package only
+    # runtime files, never portable history, sidecar locks or other local data.
+    $zip = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
     try {
+        $runtime = @(Get-ChildItem -LiteralPath $release -File | Where-Object {
+            $_.Extension -eq '.dll' -or $_.Name -in @('nettest.exe', 'native_assets.json')
+        }) + @(Get-ChildItem -LiteralPath (Join-Path $release 'data') -File -Recurse -Force)
+        foreach ($file in $runtime) {
+            $relative = $file.FullName.Substring($release.Length + 1).Replace('\', '/')
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, $relative) | Out-Null
+        }
         foreach ($name in $documents.Keys) {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $documents[$name], $name) | Out-Null
         }

@@ -130,7 +130,7 @@ class _NamedInstanceDialogState extends State<_NamedInstanceDialog> {
                       dense: true,
                       controlAffinity: ListTileControlAffinity.leading,
                       title: const Text('复制当前设置与表单'),
-                      subtitle: const Text('URL 历史始终在所有窗口间自动同步'),
+                      subtitle: const Text('URL 历史始终共享，载荷历史和清理选项也会同步'),
                       value: _copySettings,
                       onChanged: busy
                           ? null

@@ -25,7 +25,7 @@ const logKeepOptions = [1000, 2000, 5000, 10000, 20000, 50000];
 /// Default and range for「载荷最多显示B」: bytes of each TX/RX payload kept and shown in the log.
 const payloadKeepDefault = 4096, payloadKeepMin = 16, payloadKeepMax = 65536;
 const httpMethods = ['GET', 'HEAD', 'POST', 'OPTIONS'];
-const payloadHistoryMax = 20;
+const payloadHistoryMax = UrlHistoryStore.limit;
 
 /// Former pre-filled URL; a saved copy of it is cleared once on load.
 const oldDefaultUrl = 'http://64.83.22.144:1919/data/1.txt';
@@ -400,12 +400,18 @@ class AppState {
     this.instanceLauncher,
     DesktopInstance? desktopInstance,
   }) : desktopInstance = desktopInstance ?? DesktopInstance.current {
+    // A test profile alone stays sandboxed. A supplied desktop executable
+    // exercises the same portable-directory resolution as the real app.
+    final sandbox =
+        settingsDir != null && desktopInstance == null && historyDir == null;
+    _historyJobs = _loadHistory(
+      historyDir ?? (sandbox ? settingsDir : null),
+      watch: !sandbox,
+    );
     if (settingsDir != null) {
       usePrefsFile(settingsDir);
       settings.saveDir = settingsDir;
-      _historyJobs = _loadHistory(historyDir ?? settingsDir);
     } else {
-      _historyJobs = _loadHistory(historyDir);
       Native.defaultSaveDir().then(
         (d) {
           if (_disposed) return;
@@ -421,8 +427,9 @@ class AppState {
       _flush();
       if (++_ticks % 10 == 0 && !_exiting) {
         savePrefs();
-        if (supportsNamedInstances &&
-            (settingsDir == null || historyDir != null)) {
+        // File events are the fast path. Recover from dropped events or
+        // unsupported directory watches without continually reading payloads.
+        if (_watcher != null && _ticks % 50 == 0) {
           unawaited(refreshHistory());
         }
       }
@@ -541,7 +548,6 @@ class AppState {
   static Future<AppState> create() async {
     final st = AppState();
     await st.loadPrefs();
-    await st.flushHistory();
     st._life = AppLifecycleListener(
       onStateChange: (s) {
         if (s == AppLifecycleState.resumed) {
@@ -570,10 +576,16 @@ class AppState {
   String? _prefsPathOverride;
   String? _savedPrefs;
 
+  // Keep the original fields if an upgrade cannot write beside the EXE.
+  Map<String, Object?>? _pendingMigration;
+
   /// Everything the user can set on the pages, persisted as settings.json in the app documents dir.
   Map<String, Object?> prefs() => {
     'version': 2,
-    'clearHistoryOnExit': clearHistoryOnExit,
+    if (supportsNamedInstances && _pendingMigration == null)
+      'portableHistory': true,
+    ...?_pendingMigration,
+    if (!supportsNamedInstances) 'clearHistoryOnExit': clearHistoryOnExit,
     if (_inheritedOutputRoot.isNotEmpty)
       'instanceOutputRoot': _inheritedOutputRoot,
     'settings': settings.toJson(),
@@ -596,13 +608,15 @@ class AppState {
     'logKeep': logKeep,
     'layout': layout,
     'collapsed': collapsedPanels.toList()..sort(),
-    'payloadHistory': payloadHistory,
+    if (!supportsNamedInstances) 'payloadHistory': payloadHistory,
   };
 
   void applyPrefs(Map m) {
     Map sub(String k) => m[k] is Map ? m[k] as Map : const {};
     settings.fromJson(sub('settings'));
-    clearHistoryOnExit = _rd(m, 'clearHistoryOnExit', true);
+    if (!supportsNamedInstances) {
+      _clearHistoryOnExit = _rd(m, 'clearHistoryOnExit', true);
+    }
     if (desktopInstance.isolated) {
       _inheritedOutputRoot = _rd(m, 'instanceOutputRoot', '');
       _initialInstanceDir = settings.saveDir;
@@ -668,7 +682,7 @@ class AppState {
         ..addAll(col.whereType<String>());
     }
     final h = m['payloadHistory'];
-    if (h is List) {
+    if (!supportsNamedInstances && h is List) {
       payloadHistory
         ..clear()
         ..addAll(
@@ -689,36 +703,64 @@ class AppState {
     return mUrls.sublist(0, n);
   }
 
-  /// Custom payloads used on any page (newest first), shared by single, multi and step; saved in settings.json.
-  final List<String> payloadHistory = [];
-
-  void rememberPayload(String text) {
-    if (text.trim().isEmpty) return;
-    payloadHistory
-      ..remove(text)
-      ..insert(0, text);
-    if (payloadHistory.length > payloadHistoryMax) {
-      payloadHistory.removeRange(payloadHistoryMax, payloadHistory.length);
-    }
-    _notifyStatus();
-  }
-
-  void clearPayloadHistory() {
-    payloadHistory.clear();
-    _notifyStatus();
-  }
-
   Future<void> loadPrefs() async {
+    Map previous = const {};
     try {
       final base = _prefsPathOverride ?? await Native.dataDir();
       _prefsFile = File('$base${Platform.pathSeparator}settings.json');
       if (_prefsFile!.existsSync()) {
         final v = jsonDecode(await _prefsFile!.readAsString());
-        if (v is Map) applyPrefs(v);
+        if (v is Map) {
+          previous = v;
+          applyPrefs(v);
+        }
       }
     } catch (_) {} // unreadable or corrupt file: start with defaults
+    // A window can be constructed before another one finishes saving. Take
+    // the current disk snapshot again when the profile is actually loaded.
+    await refreshHistory();
     _savedPrefs = jsonEncode(prefs());
+    if (supportsNamedInstances &&
+        !desktopInstance.isolated &&
+        _prefsFile != null &&
+        previous['portableHistory'] != true) {
+      await _migrateHistory(previous);
+    }
     _notifyStatus();
+  }
+
+  /// Upgrade only the main profile. The portable files, including an empty
+  /// list after clearing, always take precedence over legacy AppData values.
+  Future<void> _migrateHistory(Map previous) async {
+    final legacy = UrlHistoryStore(_prefsFile!.parent.path);
+    final oldPayloads = previous['payloadHistory'];
+    final oldFlag = previous['clearHistoryOnExit'];
+    final importUrls =
+        legacy.file.absolute.path.toLowerCase() !=
+            _historyStore.file.absolute.path.toLowerCase() &&
+        legacy.file.existsSync();
+    if (!importUrls && oldPayloads is! List && oldFlag is! bool) return;
+    _pendingMigration = {
+      if (oldPayloads is List) 'payloadHistory': oldPayloads,
+      if (oldFlag is bool) 'clearHistoryOnExit': oldFlag,
+    };
+    await _historyJob(() async {
+      if (importUrls && !_historyStore.file.existsSync()) {
+        _publishHistory(await _historyStore.seed(await legacy.read()));
+      }
+      if (oldPayloads is List && oldPayloads.isNotEmpty) {
+        _publishHistory(
+          await _payloadStore.seed(oldPayloads.whereType<String>().toList()),
+          payload: true,
+        );
+      }
+      if (oldFlag is bool) {
+        _applyExitPolicy(await _settingsStore.save(oldFlag, seed: true));
+      }
+      _pendingMigration = null;
+      _savedPrefs = null;
+      savePrefs();
+    });
   }
 
   /// Redirects settings.json to [dir] so a test can exercise the real file without platform channels.
@@ -743,58 +785,116 @@ class AppState {
     } catch (_) {}
   }
 
-  // URL suggestions are shared; page inputs, credentials, and other settings
-  // are still per profile. Android keeps its original persistent history.
-  final List<String> history = [];
+  // Independent forms; only suggestions and the history policy are shared.
+  final List<String> history = [], payloadHistory = [];
   final historyVersion = ValueNotifier(0);
-  UrlHistoryStore? _historyStore;
+  late final UrlHistoryStore _historyStore, _payloadStore;
+  late final HistorySettingsStore _settingsStore;
   late Future<void> _historyJobs;
-  bool _refreshPending = false, _exiting = false;
+  HistoryWatcher? _watcher;
+  bool _exiting = false, _clearHistoryOnExit = true;
   String? _historyError;
-  bool clearHistoryOnExit = true;
+  String? get historyError => _historyError;
+  String? _historyDirectory;
+  String? get historyDirectory => _historyDirectory;
   Future<void>? _exitJob;
 
-  Future<void> _loadHistory(String? directory) async {
-    try {
-      final base = directory ?? await Native.applicationDataDir();
-      final store = _historyStore = UrlHistoryStore(base);
-      if (store.file.existsSync()) _publishHistory(await store.read());
-    } catch (e) {
-      note('无法读取 URL 历史：$e');
+  bool get clearHistoryOnExit => _clearHistoryOnExit;
+  set clearHistoryOnExit(bool enabled) {
+    if (_disposed || _exiting) return;
+    _applyExitPolicy(enabled);
+    if (supportsNamedInstances) {
+      unawaited(
+        _historyJob(() async {
+          _applyExitPolicy(await _settingsStore.save(enabled));
+        }),
+      );
     }
   }
 
-  void _publishHistory(List<String> next) {
-    if (_disposed || listEquals(history, next)) return;
-    history
+  void _applyExitPolicy(bool enabled) {
+    if (_clearHistoryOnExit == enabled) return;
+    _clearHistoryOnExit = enabled;
+    _notifyStatus();
+  }
+
+  Future<void> _loadHistory(String? directory, {required bool watch}) async {
+    try {
+      final base =
+          directory ??
+          (supportsNamedInstances
+              ? desktopInstance.historyDirectory
+              : await Native.applicationDataDir());
+      _historyDirectory = base;
+      _historyStore = UrlHistoryStore(base);
+      if (supportsNamedInstances) {
+        _payloadStore = UrlHistoryStore.payload(base);
+        _settingsStore = HistorySettingsStore(base);
+        if (watch && !_disposed) {
+          _watcher = HistoryWatcher(
+            Directory(base),
+            () => unawaited(refreshHistory()),
+          );
+        }
+      }
+      if (_historyStore.file.existsSync() ||
+          (supportsNamedInstances &&
+              (_payloadStore.file.existsSync() ||
+                  _settingsStore.file.existsSync()))) {
+        await _readHistory();
+      }
+    } catch (e) {
+      _reportHistoryError(e);
+    }
+  }
+
+  Future<void> _readHistory() async {
+    _publishHistory(await _historyStore.read());
+    if (supportsNamedInstances) {
+      _publishHistory(await _payloadStore.read(), payload: true);
+      _applyExitPolicy(await _settingsStore.read());
+    }
+  }
+
+  void _publishHistory(List<String> next, {bool payload = false}) {
+    final target = payload ? payloadHistory : history;
+    if (_disposed || listEquals(target, next)) return;
+    target
       ..clear()
       ..addAll(next);
     historyVersion.value++;
     _notifyStatus();
   }
 
+  void _reportHistoryError(Object error) {
+    if (_disposed || _historyError == error.toString()) return;
+    _historyError = error.toString();
+    note('历史同步失败：$error');
+    _notifyStatus();
+  }
+
   Future<void> _historyJob(
-    Future<List<String>> Function(UrlHistoryStore) operation,
-  ) {
+    Future<void> Function() operation, {
+    bool readOnly = false,
+  }) {
     _historyJobs = _historyJobs.then((_) async {
-      final store = _historyStore;
-      if (store == null) return;
+      if (historyDirectory == null) return;
       try {
-        _publishHistory(await operation(store));
-        _historyError = null;
+        await operation();
+        if (!readOnly && _historyError != null && _pendingMigration == null) {
+          _historyError = null;
+          _notifyStatus();
+        }
       } catch (e) {
-        if (_historyError != e.toString()) note('URL 历史同步失败：$e');
-        _historyError = e.toString();
+        _reportHistoryError(e);
       }
     });
     return _historyJobs;
   }
 
   Future<void> refreshHistory() {
-    if (_disposed || _exiting || _refreshPending) return _historyJobs;
-    _refreshPending = true;
-    return _historyJob((store) => store.read())
-        .whenComplete(() => _refreshPending = false);
+    if (_disposed || _exiting) return _historyJobs;
+    return _historyJob(_readHistory, readOnly: true);
   }
 
   Future<void> rememberUrl(String url) => rememberUrls([url]);
@@ -805,28 +905,66 @@ class AppState {
         .where((url) => url.isNotEmpty)
         .toList();
     if (_disposed || _exiting || entries.isEmpty) return _historyJobs;
-    return _historyJob((store) => store.update(entries));
+    return _historyJob(
+      () async => _publishHistory(await _historyStore.update(entries)),
+    );
+  }
+
+  Future<void> rememberPayload(String text) {
+    if (_disposed || _exiting || text.trim().isEmpty) return _historyJobs;
+    if (!supportsNamedInstances) {
+      _publishHistory(
+        {text, ...payloadHistory}.take(payloadHistoryMax).toList(),
+        payload: true,
+      );
+      return _historyJobs;
+    }
+    return _historyJob(
+      () async =>
+          _publishHistory(await _payloadStore.update([text]), payload: true),
+    );
+  }
+
+  Future<void> clearPayloadHistory() {
+    if (_disposed || _exiting) return _historyJobs;
+    if (!supportsNamedInstances) {
+      _publishHistory([], payload: true);
+      return _historyJobs;
+    }
+    return _historyJob(
+      () async => _publishHistory(
+        await _payloadStore.update([], clear: true),
+        payload: true,
+      ),
+    );
   }
 
   Future<void> flushHistory() => _historyJobs;
 
   Future<void> clearHistory() {
     if (_disposed || _exiting) return _historyJobs;
-    return _historyJob((store) => store.update(const [], clear: true));
+    return _historyJob(
+      () async => _publishHistory(await _historyStore.update([], clear: true)),
+    );
   }
 
   Future<void> prepareExit() => _exitJob ??= _finishExit();
 
   Future<void> _finishExit() async {
     _exiting = true;
+    await _watcher?.dispose();
     savePrefs();
-    final mainWindow = supportsNamedInstances && !desktopInstance.isolated;
-    if (mainWindow && clearHistoryOnExit) {
-      await _historyJob((store) => store.update(const [], clear: true));
-    } else {
-      await flushHistory();
+    await flushHistory();
+    if (supportsNamedInstances && !desktopInstance.isolated) {
+      // A different window may have changed the policy just before exit.
+      await _historyJob(() async {
+        _applyExitPolicy(await _settingsStore.read());
+        if (clearHistoryOnExit && _historyStore.file.existsSync()) {
+          _publishHistory(await _historyStore.update([], clear: true));
+        }
+      });
+      await cleanInstances();
     }
-    if (mainWindow) await cleanInstances();
   }
 
   final logs = <LogItem>[];
@@ -1157,7 +1295,7 @@ class AppState {
           LogSrc.single,
         );
       } else {
-        rememberPayload(payload);
+        unawaited(rememberPayload(payload));
         note(
           '单连接测试 ${job.method} ${job.url} via ${outbound.describe()}',
           LogSrc.single,
@@ -1230,7 +1368,7 @@ class AppState {
       rows.clear();
       rowsVersion.value++;
       lastSummary = null;
-      rememberPayload(payload);
+      unawaited(rememberPayload(payload));
       note(
         '多连接测试 $count 个连接，并发 $concurrency，${job.method} '
         '${distinct.length == 1 ? distinct.first : '${distinct.length} 个不同 URL（每条连接见列表）'}',
@@ -1315,7 +1453,7 @@ class AppState {
       reuseConn = null;
       reuseRowsVersion.value++;
       lastReuseSummary = null;
-      rememberPayload(payload);
+      unawaited(rememberPayload(payload));
       note(
         '连接复用测试：1 条 TCP 连接依次发送 ${resolved.urls.length} 个链接'
         '${rounds > 1 ? ' × $rounds 轮（共 $totalRequests 个请求）' : ''}'
@@ -1596,7 +1734,7 @@ class AppState {
 
   Future<void> stepRaw() => _stepAction((s, current) async {
     if (!step.rawBypassTls && !_canSendHttp(s)) return;
-    rememberPayload(step.raw);
+    unawaited(rememberPayload(step.raw));
     final data = unescape(step.raw);
     final head = latin1.decode(data.take(200).toList(), allowInvalid: true);
     if (head.startsWith('GET /') ||
@@ -1806,6 +1944,7 @@ class AppState {
     reuseRunner?.cancel();
     stepSess?.close();
     _pending.clear();
+    unawaited(_watcher?.dispose());
     _life?.dispose();
     _timer.cancel();
   }

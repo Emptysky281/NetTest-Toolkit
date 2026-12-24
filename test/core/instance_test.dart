@@ -195,6 +195,7 @@ void main() {
       await File('${result.profileDirectory}/settings.json').readAsString(),
     ) as Map;
     expect(copied['single']['url'], 'https://single.example/path');
+    expect(copied.containsKey('payloadHistory'), isFalse);
     expect(copied['settings']['proxy']['mode'], 'socks5');
     expect(copied['settings']['bindOn'], isFalse);
     expect(copied['settings']['saveDir'], result.outputDirectory);
@@ -568,6 +569,130 @@ void main() {
     skip: !Platform.isWindows,
   );
 
+  test('main, fresh child and nested child live-share EXE-local histories and policy', () async {
+    final f = await _Fixture.create();
+    final launcher = f.launcher((_, _) async => 1);
+    final child = await launcher.launch('子窗口');
+    final nested = await NamedInstanceLauncher(
+      storageRoot: f.storage, sourceExecutable: File(child.executablePath),
+      startProcess: (_, _) async => 2,
+    ).launch('second');
+    final peers = <AppState>[];
+    addTearDown(() async {
+      for (final st in peers) {
+        st.dispose();
+        await st.flushHistory();
+      }
+    });
+    for (final path in [f.executable.path, child.executablePath, nested.executablePath]) {
+      final instance = DesktopInstance.load(executablePath: path);
+      final st = AppState(settingsDir: instance.profileDirectory ?? f.root.path,
+          desktopInstance: instance, instanceLauncher: launcher);
+      peers.add(st);
+      await st.loadPrefs();
+      expect(Directory(st.historyDirectory!).resolveSymbolicLinksSync(), f.source.resolveSymbolicLinksSync());
+    }
+    // The fallback timer is five seconds: these checks must use real directory
+    // notifications, with no calls to refreshHistory or activity in a peer.
+    Future<void> until(bool Function() condition) async {
+      final timer = Stopwatch()..start();
+      while (!condition() && timer.elapsedMilliseconds < 2000) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(condition(), isTrue, reason: 'missed file notification: ${peers.map((p) => [p.history, p.payloadHistory, p.clearHistoryOnExit, p.historyError])}');
+    }
+    const url = 'http://localhost/first';
+    const body = '  你好\n\t正文  ';
+    peers.first.single.url = 'draft';
+    peers.last.single.payload = 'in progress';
+    await peers[1].rememberUrl(url);
+    await peers[0].rememberPayload(body);
+    peers.last.clearHistoryOnExit = false;
+    await until(() => peers.every((p) => p.history.contains(url) && p.payloadHistory.contains(body) && !p.clearHistoryOnExit));
+    for (final file in ['url_history.json','payload_history.json','history_settings.json']) {
+      expect(File('${f.source.path}/$file').existsSync(), isTrue);
+      expect(File('${child.profileDirectory}/$file').existsSync(), isFalse);
+      expect(File('${File(nested.executablePath).parent.path}/$file').existsSync(), isFalse);
+    }
+    await Future.wait([peers.first.rememberUrl('http://localhost/a'),peers.last.rememberUrl('http://localhost/b')]);
+    await until(() => peers.every((p) => p.history.length == 3));
+    await peers[1].clearPayloadHistory();
+    await peers.last.clearHistory();
+    await until(() => peers.every((p) => p.history.isEmpty && p.payloadHistory.isEmpty));
+    expect(peers.first.single.url,'draft');
+    expect(peers.last.single.payload,'in progress');
+    await peers.first.rememberUrl(url);
+    await until(() => peers.last.history.contains(url));
+  },skip: !Platform.isWindows);
+
+  test('old profile upgrades once without overriding existing portable data', () async {
+    final f = await _Fixture.create();
+    final prefs = File('${f.root.path}/settings.json');
+    prefs.writeAsStringSync(jsonEncode({'payloadHistory':[' old body '], 'clearHistoryOnExit':false}));
+    File('${f.root.path}/url_history.json').writeAsStringSync('["http://legacy/"]');
+    AppState open() => AppState(settingsDir:f.root.path,desktopInstance:DesktopInstance.load(executablePath:f.executable.path));
+    final main = open();
+    addTearDown(main.dispose);
+    await main.loadPrefs();
+    expect(main.history,['http://legacy/']);
+    expect(main.payloadHistory,[' old body ']);
+    expect(main.clearHistoryOnExit,isFalse);
+    expect(jsonDecode(prefs.readAsStringSync()).containsKey('payloadHistory'),isFalse);
+    await main.clearHistory();
+    await main.clearPayloadHistory();
+    main.dispose();
+    final again = open();
+    addTearDown(again.dispose);
+    await again.loadPrefs();
+    expect(again.history,isEmpty);
+    expect(again.payloadHistory,isEmpty);
+    expect(again.clearHistoryOnExit,isFalse);
+    again.dispose();
+  },skip: !Platform.isWindows);
+
+  test('an existing EXE history wins over old preferences, and separate directories stay isolated', () async {
+    final f = await _Fixture.create();
+    File('${f.root.path}/settings.json').writeAsStringSync(jsonEncode({'payloadHistory':['stale'],'clearHistoryOnExit':true}));
+    File('${f.root.path}/url_history.json').writeAsStringSync('["http://stale/"]');
+    File('${f.source.path}/payload_history.json').writeAsStringSync('[]');
+    File('${f.source.path}/url_history.json').writeAsStringSync('["http://local/"]');
+    File('${f.source.path}/history_settings.json').writeAsStringSync('{"clearHistoryOnExit":false}');
+    final main = AppState(settingsDir:f.root.path, desktopInstance:DesktopInstance.load(executablePath:f.executable.path));
+    final otherRoot = await Directory('${f.root.path}/second').create();
+    final other = AppState(settingsDir:otherRoot.path, historyDir:otherRoot.path);
+    try {
+      await main.loadPrefs();
+      expect(main.payloadHistory,isEmpty);
+      expect(main.history,['http://local/']);
+      expect(main.clearHistoryOnExit,isFalse);
+      await other.rememberUrl('http://other/');
+      await main.refreshHistory();
+      expect(main.history,['http://local/']);
+      expect(other.history,['http://other/']);
+    } finally {
+      main.dispose(); other.dispose();
+    }
+  }, skip: !Platform.isWindows);
+
+  test('a concurrent reader does not lose a Windows history replacement', () async {
+    final f = await _Fixture.create();
+    final st = AppState(settingsDir: f.root.path);
+    addTearDown(st.dispose);
+    await st.rememberPayload('old');
+    final file = File('${f.root.path}/payload_history.json');
+    final reader = await file.open();
+    final pending = st.rememberPayload('new');
+    try {
+      await Future<void>.delayed(const Duration(milliseconds: 85));
+    } finally {
+      await reader.close();
+    }
+    await pending;
+    expect(st.historyError, isNull);
+    expect(jsonDecode(await file.readAsString()), ['new','old']);
+    expect(File('${file.path}.tmp').existsSync(), isFalse);
+  },skip: !Platform.isWindows);
+
   test('shared URL history merges concurrent writes, refreshes peers, and clears on main exit only', () async {
     final f = await _Fixture.create();
     final launcher = f.launcher((_, _) async => 10);
@@ -625,6 +750,7 @@ void main() {
     expect(child.history,isEmpty);
     await child.rememberUrl('http://localhost/new');
     expect(child.history,['http://localhost/new']);
+    await child.prepareExit();
   },skip: !Platform.isWindows);
 
   test(

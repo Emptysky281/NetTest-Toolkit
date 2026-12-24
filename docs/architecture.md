@@ -1,6 +1,6 @@
 # 项目架构与目录职责
 
-本文按 2026-12-14 的源码更新。重点是当前实现，不把规划中的功能当作已实现功能。
+本文按 2026-12-24 的源码更新。重点是当前实现，不把规划中的功能当作已实现功能。
 
 ## 1. 项目定位
 
@@ -25,7 +25,7 @@ nettest_flutter/
 │   │   ├── platform.dart         TLS 桥接、系统代理、应用和下载目录
 │   │   ├── tls_openssl.dart      Windows OpenSSL FFI 与内存 BIO
 │   │   ├── tls_view.dart         TLS 记录和握手消息的诊断视图
-│   │   ├── url_history.dart      共享 URL 历史、跨进程锁和原子替换
+│   │   ├── url_history.dart      便携历史、目录监听、跨进程锁和原子替换
 │   │   ├── instance.dart         Windows 命名进程与独立 profile
 │   │   ├── win_dialog.dart       Windows 另存为对话框
 │   │   └── util.dart             URL、时间、大小、转义和字节显示工具
@@ -122,17 +122,21 @@ main()
 
 ## 5. 本地数据和 Windows 多开
 
-- 主程序偏好保存在平台应用目录的 `settings.json`，URL 历史在 `url_history.json`；载荷历史属于偏好的一部分。
-- 设置按变化保存，使用临时文件加重命名。`AppState` 在窗口内串行处理历史请求。`UrlHistoryStore` 在 `Native.applicationDataDir()` 读写 `url_history.json`，不跟随独立 profile。跨进程写入先锁定持久的 `.lock` 文件，读取最新内容、按本次新增去重并截取 20 条，再用 `.tmp` 原子替换。永不把陈旧窗口的整份缓存写回。
-- Windows 每秒、恢复前台或打开历史面板时刷新；列表变化才通知界面。主窗口正常退出调用 `prepareExit()`，等待本窗口已排队操作，按 `clearHistoryOnExit`（默认开启）清空共享列表，然后检查已关闭实例。子窗口只等待自己的待写操作。Android 不执行退出清空。
+- Windows 主程序通过 `Platform.resolvedExecutable` 定位 EXE 目录。多开标记 `nettest.instance.json` 的 `mainExecutable` 记录原始主程序路径，嵌套多开继续传递它。独立偏好目录仍固定为 `../profile`。Android 继续使用应用私有目录，载荷历史保存在偏好中。
+- `AppState` 串行处理窗口内的历史操作。`url_history.dart` 用每个文件独立的 `.lock` 实现进程间互斥，在锁内读取最新记录，按本次新增内容去重、保留 20 条后用 `.tmp` 原子替换；Windows 短暂拒绝替换时保留锁和原文件并有限重试。载荷保留前后空白。主窗口升级时只导入尚未创建的文件，成功后记录 `portableHistory`，不再从旧偏好恢复已清空的历史。
+- `HistoryWatcher` 监听主程序目录，合并短时间内的变更通知，同时识别重命名的目标路径。每 5 秒、恢复前台和打开历史面板时补读。列表变更才通知界面，不回写编辑中的表单。`prepareExit()` 停止监听、等待待写操作，主窗口再读取共享清理选项（默认开启），按需清空 URL 列表并清理已关闭实例。
 - Windows 主实例默认下载到用户文档目录下的 `NetTest/downloads`；Android 默认使用应用外部文件目录下的 `downloads`。
 - Windows 多开不是改窗口名：复制运行时 EXE、DLL 和 `data/`，创建真实不同文件名的独立进程。
 
 ```text
+Windows 主程序目录/
+├── nettest.exe
+├── url_history.json              最近链接
+├── payload_history.json          最近载荷
+└── history_settings.json         URL 退出清理策略
+
 应用支持目录/
 ├── settings.json                 主实例偏好
-├── url_history.json              所有实例共享的 URL 历史
-├── url_history.json.lock         跨进程写锁，不保存 URL
 └── instances/<唯一实例ID>/
     ├── bundle/
     │   ├── <自定义名称>.exe

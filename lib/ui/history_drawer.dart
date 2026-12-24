@@ -49,7 +49,7 @@ class _HistoryDrawerState extends State<HistoryDrawer> {
               ),
               Text(
                 st.supportsNamedInstances
-                    ? '所有窗口同步 · 最近 20 条'
+                    ? '同一主程序的窗口实时同步 · 最近 20 条'
                     : '所有页面共享 · 最近 20 条',
                 style: const TextStyle(color: kMuted, fontSize: 12),
               ),

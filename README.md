@@ -2,7 +2,7 @@
 
 NetTest 是一款用 Flutter 开发的 Windows / Android 网络调试工具。你可以对比不同连接的请求耗时，也可以在同一条连接上依次请求多个资源，或手动分步检查 TCP、TLS 和 HTTP 收发过程。
 
-[下载 Windows 版](https://github.com/Emptysky281/NetTest-Toolkit/releases/latest) · [使用指南](docs/usage.md) · [开发与测试](docs/development.md) · [更新记录](CHANGELOG.md)
+[下载 Windows 版](https://github.com/Emptysky281/NetTest-Toolkit/releases/latest) · [便携历史版说明](docs/releases/2026-12-24.md) · [使用指南](docs/usage.md) · [开发与测试](docs/development.md) · [更新记录](CHANGELOG.md)
 
 ## 选择测试方式
 
@@ -28,8 +28,10 @@ NetTest 是一款用 Flutter 开发的 Windows / Android 网络调试工具。�
 
 ## 下载安装
 
-- **Windows x64**：从 [Releases](https://github.com/Emptysky281/NetTest-Toolkit/releases/latest) 下载 Windows ZIP，完整解压后运行 `nettest.exe`。不要分开 EXE、DLL 和 `data` 目录。无需安装 Python 或 Flutter SDK。
+- **Windows x64**：从 [Releases](https://github.com/Emptysky281/NetTest-Toolkit/releases/latest) 下载 `NetTest-windows-x64-*.zip`，完整解压到可写文件夹后运行 `nettest.exe`。不要分开 EXE、DLL 和 `data` 目录。无需安装 Python 或 Flutter SDK。
 - **Android**：从源码编译。工程目前使用测试签名，正式分发前需更换签名。
+
+**从旧版升级**：要保留旧版的链接，先在旧主窗口关闭退出清空选项，再退出所有旧窗口。运行新版后，首次升级会尝试导入旧记录，不覆盖已有的便携历史文件。请从新版主窗口重新多开。
 
 ## 使用
 
@@ -54,9 +56,11 @@ HTTP 目标可以跳过②③。HTTPS 需要等握手完成后再发请求，③
 
 点击右上角「多开」，输入 `nettest_A` 或 `nettest_B.exe`，再点「启动新实例」。这会创建实际的独立进程，进程名在任务管理器的「详细信息」页查看。顶部标题也可以选中复制。
 
-所有窗口共享最近 20 条 URL。顶部「链接历史」可搜索、复制或填入链接，不会自动发送。取消「复制当前设置与表单」也会同步历史。
+从同一主程序启动的窗口默认共享 URL 历史、载荷历史（各 20 条）和退出清理选项，包括从子窗口再次多开的实例。任一窗口的增删会自动刷新其他窗口的历史列表，不会覆盖正在编辑的表单或自动发送请求。取消「复制当前设置与表单」不影响共享。
 
-**主窗口正常退出时默认清空共享 URL 历史**，不影响表单、载荷历史、日志或下载。如需跨次保留，请在主窗口「设置 → URL 历史」取消勾选「主窗口退出时清空共享 URL 历史」。
+历史以明文保存在主程序 `nettest.exe` 同级目录的 `url_history.json`、`payload_history.json` 和 `history_settings.json` 中。请解压到可写目录；分发程序时使用打包脚本，不要直接分享用过的整个目录。
+
+**主窗口正常退出时默认清空共享 URL 历史**，不影响表单、载荷历史、日志或下载。如需跨次保留，请在任一窗口「设置 → URL 历史」取消勾选「主窗口退出时清空共享 URL 历史」。
 
 新实例默认关闭固定端口段，避免端口冲突。下载和导出默认放在主窗口保存目录的 `多开/进程名/日期_时间_编号/` 下。右上角文件夹图标打开当前窗口的保存目录；「多开 → 打开多开结果目录」查看所有实例结果。运行副本和临时设置与结果分开清理。
 
@@ -79,7 +83,7 @@ flutter run -d windows
 .\tool\check.ps1 -IncludeExternalNetworkTests
 
 # 构建 Windows Release 并打包
-.\tool\package-windows.ps1 -ReleaseDate 2026-12-14 -Variant workbench
+.\tool\package-windows.ps1 -ReleaseDate 2026-12-24
 
 # 按设备架构构建 Android APK
 flutter build apk --release --split-per-abi

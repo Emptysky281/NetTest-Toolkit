@@ -56,6 +56,7 @@ Future<AppState> _mount(
   final dir = Directory.systemTemp.createTempSync('nettest-instance-ui-');
   final state = AppState(
     settingsDir: dir.path,
+    historyDir: dir.path,
     instanceLauncher: launcher,
     desktopInstance: DesktopInstance(
       executablePath: child ? 'C:/child/worker_B.exe' : 'C:/main/nettest.exe',

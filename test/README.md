@@ -5,7 +5,7 @@
 | 目录 | 测试文件/用途 | 环境要求 |
 |---|---|---|
 | `core/` | `download_stability_test.dart`：并发下载、异步写盘、截断响应和本地 TLS | 本地回环网络；手动 TLS 需平台引擎 |
-| `core/` | `instance_test.dart`：进程名、运行文件复制、profile 隔离、同名及嵌套实例结果目录、跨窗口 URL 同步和主窗口退出清理、失败清理与已关闭实例清理 | Windows；进程启动多数使用测试替身，运行中判定用例会启动系统 `PING.EXE` 的副本 |
+| `core/` | `instance_test.dart`：进程名、运行文件复制、profile 隔离、同名及嵌套实例结果目录、EXE 目录历史迁移、跨窗口链接与载荷通知、并发读写及主窗口退出清理、失败清理与已关闭实例清理 | Windows；进程启动多数使用测试替身，运行中判定用例会启动系统 `PING.EXE` 的副本 |
 | `core/` | `reuse_runner_test.dart`：连接复用 URL 校验、单连接顺序请求多资源与保存、对端中途断开 | 本地回环网络和临时目录 |
 | `core/` | `stability_test.dart`：取消、DNS 候选、并发、非法地址和状态稳定性 | 本地回环网络和临时目录 |
 | `state/` | `prefs_test.dart`：设置持久化、兼容迁移、历史、日志和代理字符串解析 | 宿主 Flutter 测试环境 |

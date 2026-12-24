@@ -32,17 +32,30 @@ class _SettingsPageState extends State<SettingsPage> {
         children: [
           section('URL 历史', [
             Text(
-              '${widget.st.history.length} / 20 条  ·  ${_win ? '所有窗口自动同步，表单各自独立' : '所有测试页共享，运行时自动记录'}',
+              '链接 ${widget.st.history.length} / 20  ·  载荷 ${widget.st.payloadHistory.length} / 20  ·  ${_win ? '同一主程序的窗口实时共享' : '本机各页共享'}',
               style: const TextStyle(fontSize: 13, color: Colors.black54),
             ),
-            if (_win && !widget.st.desktopInstance.isolated)
+            if (_win) ...[
+              const SizedBox(height: 6),
+              SelectableText(
+                '历史目录：${widget.st.historyDirectory ?? '加载中'}',
+                style: const TextStyle(fontSize: 12),
+              ),
+              const Text(
+                '历史以明文保存在主程序旁。分享程序请用发布包，不要发送历史文件。',
+                style: TextStyle(fontSize: 12, color: Colors.black54),
+              ),
               Check(
                 '主窗口退出时清空共享 URL 历史',
                 widget.st.clearHistoryOnExit,
                 (v) => set(() => widget.st.clearHistoryOnExit = v),
-              )
-            else if (_win)
-              const Text('退出清理策略由主窗口设置，关闭本窗口不会清空历史。'),
+              ),
+            ],
+            if (widget.st.historyError != null)
+              SelectableText(
+                '历史同步失败，请检查目录权限：${widget.st.historyError}',
+                style: const TextStyle(color: Colors.red, fontSize: 12),
+              ),
             TextButton.icon(
               onPressed: widget.st.history.isEmpty
                   ? null
@@ -57,6 +70,21 @@ class _SettingsPageState extends State<SettingsPage> {
                     },
               icon: const Icon(Icons.delete_outline, size: 18),
               label: const Text('清空 URL 历史'),
+            ),
+            TextButton.icon(
+              onPressed: widget.st.payloadHistory.isEmpty
+                  ? null
+                  : () async {
+                      if (await confirm(
+                        context,
+                        '清空载荷历史',
+                        '清空全部共享载荷历史？已填写的正文不会改变。',
+                      )) {
+                        await widget.st.clearPayloadHistory();
+                      }
+                    },
+              icon: const Icon(Icons.delete_outline, size: 18),
+              label: const Text('清空载荷历史'),
             ),
           ]),
           section('超时与证书', [

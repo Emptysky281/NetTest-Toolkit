@@ -159,7 +159,7 @@ void main() {
       a.rememberPayload('p$i');
     }
     a.rememberPayload('p3');
-    a.rememberPayload('   ');
+    await a.rememberPayload('   ');
     expect(a.payloadHistory.length, payloadHistoryMax);
     expect(a.payloadHistory.first, 'p3');
     expect(a.payloadHistory.where((x) => x == 'p3').length, 1);
@@ -171,10 +171,15 @@ void main() {
     final b = AppState(settingsDir: dir.path);
     await b.loadPrefs();
     expect(b.payloadHistory, want);
-    b.clearPayloadHistory();
+    await b.clearPayloadHistory();
     b.savePrefs();
     b.dispose();
-    expect((jsonDecode(file.readAsStringSync()) as Map)['payloadHistory'], isEmpty);
+    if (Platform.isWindows) {
+      expect(jsonDecode(File('${dir.path}/payload_history.json').readAsStringSync()), isEmpty);
+      if (file.existsSync()) expect(jsonDecode(file.readAsStringSync()), isNot(contains('payloadHistory')));
+    } else {
+      expect((jsonDecode(file.readAsStringSync()) as Map)['payloadHistory'], isEmpty);
+    }
   });
 
   test('old target and individual overrides become explicit editable rows', () async {
