@@ -4,8 +4,8 @@
 
 | 文档 | 内容 |
 |---|---|
-| [项目首页（中文）](../README.md) | 项目定位、核心特性、安装和快速开发入口 |
-| [English Overview](../README_EN.md) | 英文版项目概览、功能矩阵与构建说明 |
+| [Project Overview (English)](../README.md) | 仓库默认英文首页、核心特性矩阵与构建说明 |
+| [项目首页（中文）](../README_ZH.md) | 中文版项目定位、安装说明与快速开发入口 |
 | [项目架构与目录职责](architecture.md) | 客户端分层、网络执行链、原生桥接、数据目录和维护边界 |
 | [使用指南](usage.md) | 代理、分阶段握手、连接保持、下载、日志和 Windows 多开 |
 | [开发与发布](development.md) | SDK、检查脚本、Windows 打包、Android 构建及签名注意事项 |

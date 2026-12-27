@@ -28,12 +28,15 @@ jobs:
           cache: true
 
       - name: Enable Windows desktop support
-        run: flutter config --enable-windows-desktop
+        shell: pwsh
+        run: |
+          flutter --version
+          flutter config --enable-windows-desktop
 
       - name: Run static analysis and local regression tests
-        shell: powershell
-        run: .\tool\check.ps1
+        shell: pwsh
+        run: ./tool/check.ps1
 
       - name: Verify Windows x64 Release build
-        shell: powershell
+        shell: pwsh
         run: flutter build windows --release

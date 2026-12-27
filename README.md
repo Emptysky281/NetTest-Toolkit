@@ -4,7 +4,7 @@
 
 # NetTest Toolkit
 
-**面向 Windows 与 Android 的网络协议分步诊断与多连接测试工作台**
+**Step-by-Step TCP/TLS Protocol Workbench & Multi-Connection Network Diagnostics for Windows & Android**
 
 [![CI](https://github.com/Emptysky281/NetTest-Toolkit/actions/workflows/ci.yml/badge.svg)](https://github.com/Emptysky281/NetTest-Toolkit/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/Emptysky281/NetTest-Toolkit?include_prereleases&label=Release&color=087D71)](https://github.com/Emptysky281/NetTest-Toolkit/releases/latest)
@@ -12,148 +12,148 @@
 [![Flutter](https://img.shields.io/badge/Flutter-3.47%20%7C%20Dart%203.13-02569B?logo=flutter&logoColor=white)](pubspec.yaml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-29CA9A.svg)](LICENSE)
 
-**简体中文** · [English](README_EN.md)
+**English** · [简体中文](README_ZH.md)
 
-[下载 Windows 便携版](https://github.com/Emptysky281/NetTest-Toolkit/releases/latest) · [使用指南](docs/usage.md) · [项目架构](docs/architecture.md) · [开发与测试](docs/development.md) · [更新记录](CHANGELOG.md)
+[Download Windows Portable](https://github.com/Emptysky281/NetTest-Toolkit/releases/latest) · [Usage Guide (ZH)](docs/usage.md) · [Architecture (ZH)](docs/architecture.md) · [Development & Testing (ZH)](docs/development.md) · [Changelog (ZH)](CHANGELOG.md)
 
 </div>
 
 ---
 
-## 为什么做 NetTest？
+## Why NetTest Toolkit?
 
-在排查复杂的客户端网络问题（代理分流异常、TLS 握手被重置、网关超时、连接复用掉线）时，`curl` 往往难以直观对比多连接与单步停顿状态，而直接上 Wireshark 又缺少灵活可控的发包端。
+When debugging tricky client-side network issues—split-tunnel VPN rules, middlebox TLS resets, proxy handshake failures, or silent Keep-Alive drops—`curl` lacks interactive step-by-step state control and multi-connection visual comparison, while Wireshark alone does not give you a controllable traffic generator.
 
-**NetTest Toolkit** 是一个零后端依赖的原生桌面与移动端网络诊断客户端，把日常最难复现的网络测试场景做成了开箱即用的可视化工作台：
+**NetTest Toolkit** is a zero-backend, native desktop and mobile diagnostics client built with Flutter that turns hard-to-reproduce network scenarios into an interactive workbench:
 
-- **TCP / TLS 握手分步解剖**：Windows 端通过 FFI 驱动原生 **OpenSSL 3 内存 BIO**，Android 端桥接系统 **`SSLEngine`**。支持手动单步推进 TCP 建连、`ClientHello`（支持分片）、TLS 逐记录握手解析与分段 HTTP 发送；还可对 `https://` 目标勾选**「不做 TLS 握手」**直接发送明文请求，精准验证中间设备拦截与服务端容错表现。
-- **Windows 真实命名进程多开**：一键生成 `nettest_A.exe`、`nettest_B.exe` 等**真实独立进程**（独立 EXE 名称与 PID），专为测试 VPN / TUN 按应用分流、防火墙策略及终端流量管控规则设计；多窗口间自动同步共享历史，关闭后自动回收临时运行副本。
-- **连接复用 vs 多连接并发对照**：既能只建**一条** TCP/TLS 连接并通过 Keep-Alive 顺序请求多达 500 个资源（支持同端口切换 `Host` 头与空闲保持，实测服务端断连阈值），也能批量发起多达 5000 行多连接测试，实时汇总 `DNS / TCP / 代理 / TTFB` 的 `avg / p50 / p95 / max` 与吞吐量并导出 CSV。
-- **完整代理链路与抓包友好**：支持直连（兼容透明 TUN 劫持）、`SOCKS5`、`HTTP CONNECT` 与系统代理；支持固定本地源端口段（默认 `40000-40999`，便于 Wireshark 过滤）、证书强校验/忽略切换、分页实时 HEX/文本日志与流式落盘（中断自动标记 `.incomplete`）。
+- **Step-by-Step TCP / TLS Handshake Dissection**: Powered by **OpenSSL 3 FFI + Memory BIO** on Windows and native **`SSLEngine`** bridging on Android. Step manually through TCP connect, `ClientHello` (with optional record fragmentation), per-record TLS handshake inspection, and staged HTTP request sending—or intentionally **skip the TLS handshake on `https://` targets** to send raw cleartext HTTP and observe middlebox/server behavior.
+- **Real Named-Process Multi-Instance on Windows**: Spawn genuine independent executables (`nettest_A.exe`, `nettest_B.exe`) with distinct process names and PIDs in Task Manager—purpose-built for testing per-process VPN/TUN split-tunneling, firewall rules, and endpoint traffic policies, with real-time cross-process history sync and automatic cleanup of temporary runtime bundles.
+- **Single-Socket Keep-Alive Reuse vs. Batch Multi-Connection**: Sequentially request up to 500 resources over **one persistent TCP/TLS socket** (including switching `Host` headers on the same port and holding idle connections to measure server Keep-Alive timeouts), or launch up to 5,000 separate connections with live `avg / p50 / p95 / max` breakdowns (`DNS / TCP / Proxy / TTFB`), throughput metrics, and CSV export.
+- **Full Proxy Chain & Capture-Friendly Controls**: Supports Direct (compatible with transparent TUN/VPN hijacking), `SOCKS5`, `HTTP CONNECT`, and System Proxy; configurable local source port ranges (default `40000-40999` for clean Wireshark filtering), strict vs. permissive certificate verification, isolated per-tab HEX/text live logs, and streaming downloads (`.incomplete` tagging on interruption).
 
 ---
 
-## 工作台预览
+## Workbench Preview
 
-宽屏下默认左侧配置参数、右侧对照连接结果与实时报文日志；支持任意拖动分隔条调节比例、一键折叠参数区或切换为上下布局。
+On wide screens, configure requests on the left while inspecting live connection states and packet logs on the right. Drag dividers freely, collapse the parameter bar, or switch to a vertical split layout.
 
-![多连接工作台：逐行编辑测试地址，右侧对照连接结果和实时日志](docs/screenshots/workbench-multi.png)
+![Multi-connection workbench: per-row target URLs with side-by-side connection metrics and live logs](docs/screenshots/workbench-multi.png)
 
 <details>
-<summary><b>展开查看：单连接耗时拆解与实时收发日志</b></summary>
+<summary><b>Expand: Single-Connection Timing Breakdown & Live Packet Log</b></summary>
 <br />
 
-![单连接工作台：DNS、TCP、首字节耗时、状态码及收发量](docs/screenshots/workbench-single.png)
+![Single-connection workbench: DNS, TCP, TTFB latency, status code, and byte counters](docs/screenshots/workbench-single.png)
 
 </details>
 
 ---
 
-## 四大测试模式
+## Four Diagnostic Modes
 
-导航栏绿点实时指示后台运行中的任务或保持中的连接，各页面独立运行、互不抢占日志，「停止」仅停止当前页：
+Green status dots on the navigation rail indicate active tasks or held sockets. Every mode runs independently with isolated log buffers—clicking **Stop** affects only the current tab:
 
-| 模式 | 适用场景 | 核心能力与观测指标 |
+| Mode | Best For | Key Capabilities & Telemetry |
 | --- | --- | --- |
-| **单连接** | 快速验证单个目标或仅测 TCP 连通性 | 直观拆解 `DNS`、`TCP`、`TTFB（首字节）` 耗时、状态码与收发字节；支持 Keep-Alive 多轮请求与空闲存活观测。 |
-| **多连接** | 批量探测、并发压测与多目标耗时对比 | 最多 5000 行（支持批量粘贴/首行填充），可控并发上限与建连间隔；汇总成功率、`p50/p95/max` 分位数并导出 CSV。 |
-| **连接复用** | 验证长连接稳定性、管道复用与虚拟主机路由 | 在**同一条** TCP/TLS 连接上顺序请求最多 500 个资源（支持 `/` 相对路径与同端口切换 `Host` 头），逐项记录状态与保存路径。 |
-| **TCP/TLS 分阶段** | 握手排障、SNI/证书校验诊断、畸形/分段报文测试 | 手动逐步驱动握手与请求各阶段，实时解析每条 TLS 记录与证书链信息，支持自定义转义载荷（`\r \n \0 \xNN`）及半关闭。 |
+| **Single Connection** | Quick endpoint checks or raw TCP reachability | Breaks down `DNS`, `TCP`, and `TTFB` latency, HTTP status, and TX/RX bytes; supports Keep-Alive loops and passive idle hold timing. |
+| **Multi-Connection** | Batch probing, concurrency tests & latency comparison | Up to 5,000 URL rows (bulk paste / fill), configurable concurrency limit and connect interval; aggregates `p50/p95/max` percentiles and exports CSV. |
+| **Connection Reuse** | Testing persistent sockets, connection pooling & virtual hosts | Sends up to 500 sequential requests over **a single** TCP/TLS connection (supports `/` relative paths and `Host` header switching on the same port). |
+| **Staged TCP/TLS** | TLS handshake debugging, SNI/cert checks & custom byte framing | Step manually through each handshake and HTTP stage, inspect decoded TLS records and certificate chains, send escaped payloads (`\r \n \0 \xNN`), or half-close. |
 
-其中 **「TCP/TLS 分阶段」** 的单步控制流程如下：
+The **Staged TCP/TLS** state flow works as follows:
 
 ```text
-① TCP 三次握手 ──▶ ② 发送 ClientHello（停住等待回包，可选分片） ──▶ ③ 继续推进 TLS 握手
-                                                                          │
-               ⑥ 发送空行结束头部 ◀── ⑤ 发送请求头 ◀── ④ 发送请求行 ◀──────┘
+① TCP 3-Way Handshake ──▶ ② Send ClientHello (pause & wait, optional fragmentation) ──▶ ③ Advance TLS Handshake
+                                                                                              │
+                    ⑥ Send Empty Line (CRLF) ◀── ⑤ Send Headers ◀── ④ Send Request Line ◀─────┘
 ```
 
-> **提示**：`http://` 目标可跳过 ②③；`https://` 需等握手完成后再发请求（③ 视握手往返可能需要点击多次）。默认不校验证书以便诊断自签名/过期环境，需严格检查证书链、有效期与主机名时请在「设置」或分阶段页勾选**「强制校验证书」**。
+> **Tip**: Skip steps ②–③ for `http://` targets. For `https://`, wait until the TLS handshake completes before sending HTTP data (step ③ may take multiple clicks depending on handshake round-trips). Certificate verification is permissive by default so self-signed or expired targets can still be inspected; enable **Enforce Certificate Verification** in Settings or on the Staged tab to validate full chain, expiry, and hostname.
 
 ---
 
-## 快速开始
+## Quick Start
 
-### 1. 下载即用（无需开发环境）
+### 1. Portable Installation (No SDK Required)
 
-- **Windows x64（便携版）**：前往 [GitHub Releases](https://github.com/Emptysky281/NetTest-Toolkit/releases/latest) 下载最新的 `NetTest-windows-x64-*.zip`，**完整解压到可写目录**后直接运行 `nettest.exe`（请保持 EXE、DLL 与 `data/` 目录在同一层级，无需安装 Flutter 或 Python）。
-- **Android**：支持从源码构建多架构 APK（工程默认使用测试签名，正式分发前请替换为自有签名）。
+- **Windows x64 (Portable)**: Download the latest `NetTest-windows-x64-*.zip` from [GitHub Releases](https://github.com/Emptysky281/NetTest-Toolkit/releases/latest), extract **all files together into a writable folder**, and run `nettest.exe` (keep the EXE, DLLs, and `data/` directory side by side; no Flutter or Python installation needed).
+- **Android**: Build per-ABI APKs from source (the repository uses test signing by default; configure your own signing key before formal distribution).
 
-> **旧版升级提示**：如需保留旧版历史链接，请先在旧版主窗口关闭「退出清空」选项并退出全部旧窗口；新版首次启动会自动尝试迁移旧记录（不会覆盖已有的便携历史文件），随后请从新版主窗口重新创建多开实例。
+> **Upgrading from an older release**: To preserve previously saved URLs, disable the *"Clear on exit"* option in the old main window first and close all old instances. On first launch, the new build automatically imports legacy AppData history without overwriting existing portable files. Recreate any multi-instance windows from the new main executable.
 
-### 2. 三步完成一次诊断
+### 2. Three Steps to Run a Diagnosis
 
-1. 在 **「设置」** 中选择出站方式（直连 / `SOCKS5` / `HTTP CONNECT` / 系统代理）、连接与回包超时（填 `0` 可测不限时等待与对端主动断连）及下载保存目录。
-2. 切到 **「单连接」**、**「多连接」** 或 **「连接复用」** 填入目标 URL（或从右上角「链接历史」选取），点击开始并在右侧实时日志中按来源或 HEX 视图检查收发细节。
-3. 需要对比不同进程分流规则时，点击右上角 **「多开」**，输入 `nettest_A` 或 `nettest_B.exe` 启动真实独立进程实例。
+1. In **Settings**, select your outbound mode (Direct / `SOCKS5` / `HTTP CONNECT` / System Proxy), connect & response timeouts (set `0` for unlimited wait to measure peer-initiated idle disconnects), and download folder.
+2. Open **Single Connection**, **Multi-Connection**, or **Connection Reuse**, enter target URLs (or pick from **URL History** in the top bar), click Start, and inspect live packet logs in text or HEX view.
+3. To test per-process proxy or firewall rules on Windows, click **Multi-Instance** (`多开`) in the top right and enter `nettest_A` or `nettest_B.exe` to launch a real named process.
 
 <details>
-<summary><b>了解 Windows 命名进程多开与便携历史机制</b></summary>
+<summary><b>How Windows Named-Process Multi-Instance & Portable History Work</b></summary>
 
-- **真实独立 EXE**：多开并非仅改窗口标题，而是创建对应文件名的独立运行副本与独立配置（可在任务管理器「详细信息」页核对进程名与 PID），新实例默认关闭固定端口段以避免端口冲突。
-- **跨进程实时同步**：主程序及所有子窗口默认共享 `nettest.exe` 同级目录下的 `url_history.json`、`payload_history.json`（各最多 20 条）与 `history_settings.json`，基于目录监听与跨进程锁原子更新，互不覆盖正在编辑的表单。
-- **隐私默认清理**：主窗口正常退出时**默认清空共享 URL 历史**（不影响表单、载荷历史、日志与已下载文件）；如需跨次保留，可在任意窗口「设置 → URL 历史」取消勾选。
-- **结果归档与空间回收**：多开下载与导出自动按 `多开/<进程名>/<日期_时间_编号>/` 归档保存；已关闭实例约 35 MB 的临时运行副本会在下次启动或退出时自动清理。
+- **Genuine Independent Executables**: Multi-instance does not merely rename a window title—it creates an isolated runtime copy with the chosen `.exe` filename and its own profile (verifiable under Task Manager → *Details* by EXE name and PID). Fixed local source port ranges are disabled by default on child instances to prevent port binding conflicts.
+- **Real-Time Cross-Process Sync**: The main executable and all child instances share `url_history.json`, `payload_history.json` (up to 20 entries each), and `history_settings.json` alongside `nettest.exe`, synchronized via directory watchers and atomic cross-process lock files without overwriting active form edits.
+- **Privacy-First Exit Cleanup**: Closing the main window **clears shared URL history by default** (leaving form inputs, payload history, logs, and downloads intact). Uncheck *"Clear shared URL history when main window exits"* under *Settings → URL History* if you want URLs persisted across sessions.
+- **Organized Outputs & Bundle Reclamation**: Multi-instance downloads and CSV/log exports are grouped under `多开/<process_name>/<date_time_id>/`. Temporary ~35 MB runtime copies of closed instances are automatically reclaimed on the next launch or exit.
 
 </details>
 
 ---
 
-## 源码编译与测试
+## Build & Test from Source
 
-已验证工具链：**Flutter 3.47.7**、**Dart 3.13.5**（Windows 构建需安装 Visual Studio C++ 桌面开发组件；Android 构建需配置 Android SDK 与 JDK）。
+Verified toolchain: **Flutter 3.47.7** and **Dart 3.13.5** (Windows builds require Visual Studio with *Desktop development with C++*; Android builds require Android SDK & JDK).
 
 ```powershell
-# 克隆仓库并安装依赖
+# Clone and fetch dependencies
 git clone https://github.com/Emptysky281/NetTest-Toolkit.git
 cd NetTest-Toolkit
 flutter pub get
 
-# 启动 Windows 桌面端调试
+# Run Windows desktop app
 flutter run -d windows
 
-# 运行静态分析与本地回归测试套件（默认排除依赖公网的外部测试）
+# Run static analysis and local regression suite (excludes public internet tests by default)
 .\tool\check.ps1
 
-# 运行包含公网连接与证书场景的完整测试
+# Include external network & badssl certificate end-to-end tests
 .\tool\check.ps1 -IncludeExternalNetworkTests
 
-# 构建 Windows x64 Release 便携包并校验 SHA-256（输出至 dist/archive/windows/<日期>/）
+# Build & package portable Windows x64 release ZIP with SHA-256 verification
 .\tool\package-windows.ps1 -ReleaseDate 2026-12-24
 
-# 按 ABI 构建 Android Release APK
+# Build Android Release APKs split by ABI
 flutter build apk --release --split-per-abi
 ```
 
 ---
 
-## 目录结构与文档导航
+## Project Layout & Documentation
 
 ```text
 NetTest-Toolkit/
-├── lib/core/          核心网络栈：连接会话、并发与复用调度、HTTP 增量解析、代理握手、OpenSSL FFI 与跨进程历史
-├── lib/ui/            工作台界面：四大测试模式页面、自适应分栏、固定底部锚点日志与多开管理
-├── windows/           Windows C++ Runner 与随附 OpenSSL 3 运行库
-├── android/           Android 工程与 Kotlin SSLEngine 原生 TLS 桥接
-├── test/              核心网络、状态迁移、界面交互回归套件及本地 TLS 测试夹具
-├── integration_test/  真实桌面窗口与移动设备端到端集成测试
-├── tool/              自动化检查（check.ps1）与防乱码可复现打包脚本（package-windows.ps1）
-└── docs/              架构说明、使用指南与历史版本发布记录
+├── lib/core/          Networking engine: TCP/TLS sessions, multi/reuse runners, incremental HTTP parser, SOCKS5/CONNECT, OpenSSL FFI & portable history
+├── lib/ui/            Workbench UI: 4 diagnostic modes, resizable split panes, bottom-anchored log scroller & multi-instance manager
+├── windows/           Windows C++ runner and bundled OpenSSL 3 runtime DLLs
+├── android/           Android project and Kotlin SSLEngine TLS bridge
+├── test/              Unit, state, and widget regression suites plus local TLS fixtures
+├── integration_test/  Desktop window and device end-to-end integration tests
+├── tool/              Verification (check.ps1) and reproducible packaging scripts (package-windows.ps1)
+└── docs/              Architecture, usage, development, and release documentation
 ```
 
-- **深入阅读**：[文档总索引](docs/README.md) · [项目架构与目录职责](docs/architecture.md) · [完整使用指南](docs/usage.md) · [开发与发布规范](docs/development.md) · [测试分类说明](test/README.md)
+- **Further Reading (Chinese)**: [Documentation Index](docs/README.md) · [Architecture & Module Boundaries](docs/architecture.md) · [Full Usage Guide](docs/usage.md) · [Development & Release Guide](docs/development.md) · [Test Suite Guide](test/README.md)
 
 ---
 
-## 安全与使用须知
+## Security & Usage Notes
 
-- **合规测试**：请仅对拥有合法授权的目标服务执行连接与负载测试。直连模式仍可能受本机系统 VPN / TUN 网卡及路由表影响，本工具不是抓包驱动或 VPN 客户端。
-- **明文风险**：开启「不做 TLS 握手」后，即便目标 URL 为 `https://` 也会直接发送未加密明文，切勿在其中携带真实口令或敏感数据。
-- **本地脱敏**：代理密码、URL 与载荷历史以明文保存在本机，导出的日志也可能包含 Token 或凭证；对外分享截图、日志或压缩包前请务必脱敏（分发程序请使用 `package-windows.ps1` 生成的干净归档，不要直接打包运行过的目录）。
-- **测试证书**：`test/fixtures/` 内置的证书与私钥均为公开的本地回环测试夹具，严禁用于任何真实线上服务。
+- **Authorized Testing Only**: Only test endpoints and networks you are authorized to access. Direct mode may still follow system VPN/TUN routes; NetTest is a client diagnostic tool, not a packet capture driver or VPN service.
+- **Cleartext Warning**: Checking *"Skip TLS Handshake"* transmits unencrypted plaintext even when the URL starts with `https://`. Never send real credentials or sensitive payloads in that mode.
+- **Local Data Hygiene**: Proxy passwords, URL history, and payload history are stored locally in plaintext, and exported logs may contain tokens. Scrub sensitive data before sharing logs, and always distribute clean release ZIPs built via `package-windows.ps1` rather than zipping a used directory.
+- **Test Certificates**: Certificates and private keys under `test/fixtures/` are public loopback test fixtures and must never be used in production.
 
 ---
 
-## 许可证
+## License
 
-本项目源码基于 [MIT License](LICENSE) 开源。随附的 OpenSSL 3 运行库（Apache License 2.0）及其他第三方依赖许可说明详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+Source code in this repository is licensed under the [MIT License](LICENSE). Bundled OpenSSL 3 binaries (Apache License 2.0) and third-party dependency notices are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
