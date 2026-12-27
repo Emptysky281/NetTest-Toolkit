@@ -1,0 +1,76 @@
+name: "Bug 反馈 / Bug Report"
+description: "反馈网络连接异常、握手解析错误、界面问题或多开崩溃"
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！**提交前请务必脱敏**，删除日志或截图中的真实代理密码、私有域名、Cookie 或 Token。
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: "运行平台 / Platform"
+      options:
+        - "Windows x64（Release 便携包）"
+        - "Windows x64（源码编译运行）"
+        - "Android（APK）"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: "涉及模块 / Diagnostic Mode"
+      options:
+        - "单连接 (Single Connection)"
+        - "多连接 (Multi-Connection)"
+        - "连接复用 (Connection Reuse)"
+        - "TCP/TLS 分阶段 (Staged TCP/TLS)"
+        - "Windows 命名进程多开 (Named Multi-Instance)"
+        - "日志 / 历史同步 / 设置"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: outbound
+    attributes:
+      label: "出站与网络环境 / Outbound Mode"
+      options:
+        - "直连 (Direct)"
+        - "直连 + 系统 VPN / TUN 透明分流"
+        - "SOCKS5 代理"
+        - "HTTP CONNECT 代理"
+        - "系统代理"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: "版本或提交日期 / Version"
+      description: "例如：NetTest-windows-x64-20261224、系统版本 Windows 11 24H2 / Android 15"
+      placeholder: "2026-12-24 / Windows 11"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: "复现步骤与实际表现 / Steps to Reproduce & Actual Behavior"
+      description: "请描述操作步骤、预期结果与实际看到的报错或现象。"
+      placeholder: |
+        1. 在「TCP/TLS 分阶段」页输入...
+        2. 点击 ① 建连后点击 ② 发送 ClientHello...
+        3. 预期：...
+        4. 实际：...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "实时日志片段（已脱敏） / Sanitized Logs"
+      description: "可粘贴右侧实时日志或导出的关键片段（请确认不含敏感凭证）。"
+      render: text

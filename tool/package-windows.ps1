@@ -39,6 +39,7 @@ try {
     $notesName = (-join [char[]](0x4F7F, 0x7528, 0x8BF4, 0x660E)) + '.md'
     $documents = @{
         $notesName = (Join-Path $root "docs\releases\$ReleaseDate$suffix.md")
+        'LICENSE.txt' = (Join-Path $root 'LICENSE')
         'CHANGELOG.md' = (Join-Path $root 'CHANGELOG.md')
         'THIRD_PARTY_NOTICES.md' = (Join-Path $root 'THIRD_PARTY_NOTICES.md')
         'OPENSSL_README.txt' = (Join-Path $root 'windows\openssl\README.txt')

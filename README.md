@@ -1,116 +1,159 @@
+<div align="center">
+
+<img src="docs/assets/logo.svg" width="84" height="84" alt="NetTest Toolkit Logo" />
+
 # NetTest Toolkit
 
-NetTest 是一款用 Flutter 开发的 Windows / Android 网络调试工具。你可以对比不同连接的请求耗时，也可以在同一条连接上依次请求多个资源，或手动分步检查 TCP、TLS 和 HTTP 收发过程。
+**面向 Windows 与 Android 的网络协议分步诊断与多连接测试工作台**
 
-[下载 Windows 版](https://github.com/Emptysky281/NetTest-Toolkit/releases/latest) · [便携历史版说明](docs/releases/2026-12-24.md) · [使用指南](docs/usage.md) · [开发与测试](docs/development.md) · [更新记录](CHANGELOG.md)
+[![CI](https://github.com/Emptysky281/NetTest-Toolkit/actions/workflows/ci.yml/badge.svg)](https://github.com/Emptysky281/NetTest-Toolkit/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/Emptysky281/NetTest-Toolkit?include_prereleases&label=Release&color=087D71)](https://github.com/Emptysky281/NetTest-Toolkit/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Android-11273A)](https://github.com/Emptysky281/NetTest-Toolkit/releases/latest)
+[![Flutter](https://img.shields.io/badge/Flutter-3.47%20%7C%20Dart%203.13-02569B?logo=flutter&logoColor=white)](pubspec.yaml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-29CA9A.svg)](LICENSE)
 
-## 选择测试方式
+**简体中文** · [English](README_EN.md)
 
-| 页面 | 适合做什么 |
-| --- | --- |
-| 单连接 | 发送一次请求或只建立 TCP 连接，查看 DNS、TCP、首字节耗时、状态码和收发量。 |
-| 多连接 | 每行单独建连，批量粘贴地址，比较各连接的状态和耗时，导出 CSV。 |
-| 连接复用 | 在同一条 TCP/TLS 连接上顺序请求多个资源，按资源查看耗时和保存路径。 |
-| 分阶段 | 逐步执行 TCP 建连、TLS 握手及 HTTP 请求发送，或发送自定义字节。 |
+[下载 Windows 便携版](https://github.com/Emptysky281/NetTest-Toolkit/releases/latest) · [使用指南](docs/usage.md) · [项目架构](docs/architecture.md) · [开发与测试](docs/development.md) · [更新记录](CHANGELOG.md)
+
+</div>
+
+---
+
+## 为什么做 NetTest？
+
+在排查复杂的客户端网络问题（代理分流异常、TLS 握手被重置、网关超时、连接复用掉线）时，`curl` 往往难以直观对比多连接与单步停顿状态，而直接上 Wireshark 又缺少灵活可控的发包端。
+
+**NetTest Toolkit** 是一个零后端依赖的原生桌面与移动端网络诊断客户端，把日常最难复现的网络测试场景做成了开箱即用的可视化工作台：
+
+- **TCP / TLS 握手分步解剖**：Windows 端通过 FFI 驱动原生 **OpenSSL 3 内存 BIO**，Android 端桥接系统 **`SSLEngine`**。支持手动单步推进 TCP 建连、`ClientHello`（支持分片）、TLS 逐记录握手解析与分段 HTTP 发送；还可对 `https://` 目标勾选**「不做 TLS 握手」**直接发送明文请求，精准验证中间设备拦截与服务端容错表现。
+- **Windows 真实命名进程多开**：一键生成 `nettest_A.exe`、`nettest_B.exe` 等**真实独立进程**（独立 EXE 名称与 PID），专为测试 VPN / TUN 按应用分流、防火墙策略及终端流量管控规则设计；多窗口间自动同步共享历史，关闭后自动回收临时运行副本。
+- **连接复用 vs 多连接并发对照**：既能只建**一条** TCP/TLS 连接并通过 Keep-Alive 顺序请求多达 500 个资源（支持同端口切换 `Host` 头与空闲保持，实测服务端断连阈值），也能批量发起多达 5000 行多连接测试，实时汇总 `DNS / TCP / 代理 / TTFB` 的 `avg / p50 / p95 / max` 与吞吐量并导出 CSV。
+- **完整代理链路与抓包友好**：支持直连（兼容透明 TUN 劫持）、`SOCKS5`、`HTTP CONNECT` 与系统代理；支持固定本地源端口段（默认 `40000-40999`，便于 Wireshark 过滤）、证书强校验/忽略切换、分页实时 HEX/文本日志与流式落盘（中断自动标记 `.incomplete`）。
+
+---
 
 ## 工作台预览
 
-宽屏下左侧配置请求，右侧查看连接结果和实时日志。拖动分隔条调整宽度，也可切换到上下布局。以下预览来自 `main` 分支的本地回环测试，已发布的安装包可能与之不同。
+宽屏下默认左侧配置参数、右侧对照连接结果与实时报文日志；支持任意拖动分隔条调节比例、一键折叠参数区或切换为上下布局。
 
 ![多连接工作台：逐行编辑测试地址，右侧对照连接结果和实时日志](docs/screenshots/workbench-multi.png)
 
 <details>
-<summary>查看单连接概览与收发日志</summary>
+<summary><b>展开查看：单连接耗时拆解与实时收发日志</b></summary>
+<br />
 
 ![单连接工作台：DNS、TCP、首字节耗时、状态码及收发量](docs/screenshots/workbench-single.png)
 
 </details>
 
-## 下载安装
+---
 
-- **Windows x64**：从 [Releases](https://github.com/Emptysky281/NetTest-Toolkit/releases/latest) 下载 `NetTest-windows-x64-*.zip`，完整解压到可写文件夹后运行 `nettest.exe`。不要分开 EXE、DLL 和 `data` 目录。无需安装 Python 或 Flutter SDK。
-- **Android**：从源码编译。工程目前使用测试签名，正式分发前需更换签名。
+## 四大测试模式
 
-**从旧版升级**：要保留旧版的链接，先在旧主窗口关闭退出清空选项，再退出所有旧窗口。运行新版后，首次升级会尝试导入旧记录，不覆盖已有的便携历史文件。请从新版主窗口重新多开。
+导航栏绿点实时指示后台运行中的任务或保持中的连接，各页面独立运行、互不抢占日志，「停止」仅停止当前页：
 
-## 使用
+| 模式 | 适用场景 | 核心能力与观测指标 |
+| --- | --- | --- |
+| **单连接** | 快速验证单个目标或仅测 TCP 连通性 | 直观拆解 `DNS`、`TCP`、`TTFB（首字节）` 耗时、状态码与收发字节；支持 Keep-Alive 多轮请求与空闲存活观测。 |
+| **多连接** | 批量探测、并发压测与多目标耗时对比 | 最多 5000 行（支持批量粘贴/首行填充），可控并发上限与建连间隔；汇总成功率、`p50/p95/max` 分位数并导出 CSV。 |
+| **连接复用** | 验证长连接稳定性、管道复用与虚拟主机路由 | 在**同一条** TCP/TLS 连接上顺序请求最多 500 个资源（支持 `/` 相对路径与同端口切换 `Host` 头），逐项记录状态与保存路径。 |
+| **TCP/TLS 分阶段** | 握手排障、SNI/证书校验诊断、畸形/分段报文测试 | 手动逐步驱动握手与请求各阶段，实时解析每条 TLS 记录与证书链信息，支持自定义转义载荷（`\r \n \0 \xNN`）及半关闭。 |
 
-1. 在「设置」里选择出站方式、超时和保存目录。
-2. 在「单连接」里填 URL，点击「建立连接并请求」。在实时日志中查看收发内容。
-3. 需要分别建连时，在「多连接」逐行填写或批量粘贴链接；需要在同一连接中顺序请求多个资源时选「连接复用」。导航图标上的绿点表示该页有任务或保持中的分阶段连接，「停止」只停本页。
-
-出站方式支持直连、SOCKS5、HTTP CONNECT 和系统代理。日志可以按来源筛选、切换 HEX 显示并导出。下载中断时正文文件标记为 `.incomplete`。
-
-分阶段测试使用「TCP/TLS 分阶段」页：
+其中 **「TCP/TLS 分阶段」** 的单步控制流程如下：
 
 ```text
-① TCP 握手 → ② 发 ClientHello → 等服务器回包 → ③ 继续 TLS 握手
-          → ④ 请求行 → ⑤ 请求头 → ⑥ 空行
+① TCP 三次握手 ──▶ ② 发送 ClientHello（停住等待回包，可选分片） ──▶ ③ 继续推进 TLS 握手
+                                                                          │
+               ⑥ 发送空行结束头部 ◀── ⑤ 发送请求头 ◀── ④ 发送请求行 ◀──────┘
 ```
 
-HTTP 目标可以跳过②③。HTTPS 需要等握手完成后再发请求，③可能要点多次。①执行的是完整 TCP 三次握手，不能只发一个 SYN。
+> **提示**：`http://` 目标可跳过 ②③；`https://` 需等握手完成后再发请求（③ 视握手往返可能需要点击多次）。默认不校验证书以便诊断自签名/过期环境，需严格检查证书链、有效期与主机名时请在「设置」或分阶段页勾选**「强制校验证书」**。
 
-默认不校验证书。需要检查证书链、有效期和主机名时，请勾选「强制校验证书」。
+---
 
-### Windows 多开
+## 快速开始
 
-点击右上角「多开」，输入 `nettest_A` 或 `nettest_B.exe`，再点「启动新实例」。这会创建实际的独立进程，进程名在任务管理器的「详细信息」页查看。顶部标题也可以选中复制。
+### 1. 下载即用（无需开发环境）
 
-从同一主程序启动的窗口默认共享 URL 历史、载荷历史（各 20 条）和退出清理选项，包括从子窗口再次多开的实例。任一窗口的增删会自动刷新其他窗口的历史列表，不会覆盖正在编辑的表单或自动发送请求。取消「复制当前设置与表单」不影响共享。
+- **Windows x64（便携版）**：前往 [GitHub Releases](https://github.com/Emptysky281/NetTest-Toolkit/releases/latest) 下载最新的 `NetTest-windows-x64-*.zip`，**完整解压到可写目录**后直接运行 `nettest.exe`（请保持 EXE、DLL 与 `data/` 目录在同一层级，无需安装 Flutter 或 Python）。
+- **Android**：支持从源码构建多架构 APK（工程默认使用测试签名，正式分发前请替换为自有签名）。
 
-历史以明文保存在主程序 `nettest.exe` 同级目录的 `url_history.json`、`payload_history.json` 和 `history_settings.json` 中。请解压到可写目录；分发程序时使用打包脚本，不要直接分享用过的整个目录。
+> **旧版升级提示**：如需保留旧版历史链接，请先在旧版主窗口关闭「退出清空」选项并退出全部旧窗口；新版首次启动会自动尝试迁移旧记录（不会覆盖已有的便携历史文件），随后请从新版主窗口重新创建多开实例。
 
-**主窗口正常退出时默认清空共享 URL 历史**，不影响表单、载荷历史、日志或下载。如需跨次保留，请在任一窗口「设置 → URL 历史」取消勾选「主窗口退出时清空共享 URL 历史」。
+### 2. 三步完成一次诊断
 
-新实例默认关闭固定端口段，避免端口冲突。下载和导出默认放在主窗口保存目录的 `多开/进程名/日期_时间_编号/` 下。右上角文件夹图标打开当前窗口的保存目录；「多开 → 打开多开结果目录」查看所有实例结果。运行副本和临时设置与结果分开清理。
+1. 在 **「设置」** 中选择出站方式（直连 / `SOCKS5` / `HTTP CONNECT` / 系统代理）、连接与回包超时（填 `0` 可测不限时等待与对端主动断连）及下载保存目录。
+2. 切到 **「单连接」**、**「多连接」** 或 **「连接复用」** 填入目标 URL（或从右上角「链接历史」选取），点击开始并在右侧实时日志中按来源或 HEX 视图检查收发细节。
+3. 需要对比不同进程分流规则时，点击右上角 **「多开」**，输入 `nettest_A` 或 `nettest_B.exe` 启动真实独立进程实例。
 
-## 编译与测试
+<details>
+<summary><b>了解 Windows 命名进程多开与便携历史机制</b></summary>
 
-已验证环境：Flutter 3.47.7、Dart 3.13.5。Windows 需要 Visual Studio 的 C++ 桌面开发组件，Android 需要 SDK/JDK。
+- **真实独立 EXE**：多开并非仅改窗口标题，而是创建对应文件名的独立运行副本与独立配置（可在任务管理器「详细信息」页核对进程名与 PID），新实例默认关闭固定端口段以避免端口冲突。
+- **跨进程实时同步**：主程序及所有子窗口默认共享 `nettest.exe` 同级目录下的 `url_history.json`、`payload_history.json`（各最多 20 条）与 `history_settings.json`，基于目录监听与跨进程锁原子更新，互不覆盖正在编辑的表单。
+- **隐私默认清理**：主窗口正常退出时**默认清空共享 URL 历史**（不影响表单、载荷历史、日志与已下载文件）；如需跨次保留，可在任意窗口「设置 → URL 历史」取消勾选。
+- **结果归档与空间回收**：多开下载与导出自动按 `多开/<进程名>/<日期_时间_编号>/` 归档保存；已关闭实例约 35 MB 的临时运行副本会在下次启动或退出时自动清理。
+
+</details>
+
+---
+
+## 源码编译与测试
+
+已验证工具链：**Flutter 3.47.7**、**Dart 3.13.5**（Windows 构建需安装 Visual Studio C++ 桌面开发组件；Android 构建需配置 Android SDK 与 JDK）。
 
 ```powershell
+# 克隆仓库并安装依赖
 git clone https://github.com/Emptysky281/NetTest-Toolkit.git
 cd NetTest-Toolkit
 flutter pub get
-flutter run -d windows
-```
 
-```powershell
-# 静态分析和本地测试，默认不跑公网测试
+# 启动 Windows 桌面端调试
+flutter run -d windows
+
+# 运行静态分析与本地回归测试套件（默认排除依赖公网的外部测试）
 .\tool\check.ps1
 
-# 包含公网测试
+# 运行包含公网连接与证书场景的完整测试
 .\tool\check.ps1 -IncludeExternalNetworkTests
 
-# 构建 Windows Release 并打包
+# 构建 Windows x64 Release 便携包并校验 SHA-256（输出至 dist/archive/windows/<日期>/）
 .\tool\package-windows.ps1 -ReleaseDate 2026-12-24
 
-# 按设备架构构建 Android APK
+# 按 ABI 构建 Android Release APK
 flutter build apk --release --split-per-abi
 ```
 
-Windows 包输出到 `dist/archive/windows/<发布日期>/`，不会覆盖已有同名包。发布其他日期的版本时，传入 `-ReleaseDate yyyy-MM-dd` 并准备对应发布说明。SDK 路径、签名和设备测试见[开发说明](docs/development.md)。
+---
 
-## 目录
+## 目录结构与文档导航
 
 ```text
-lib/core/          网络连接、协议、下载和平台接口
-lib/ui/            页面、状态和日志组件
-windows/           Windows runner 和 OpenSSL
-android/           Android 工程和 SSLEngine 桥接
-test/              核心、状态、界面及公网测试
-integration_test/  设备集成测试
-tool/              检查和打包脚本
-docs/              使用、开发和发布说明
+NetTest-Toolkit/
+├── lib/core/          核心网络栈：连接会话、并发与复用调度、HTTP 增量解析、代理握手、OpenSSL FFI 与跨进程历史
+├── lib/ui/            工作台界面：四大测试模式页面、自适应分栏、固定底部锚点日志与多开管理
+├── windows/           Windows C++ Runner 与随附 OpenSSL 3 运行库
+├── android/           Android 工程与 Kotlin SSLEngine 原生 TLS 桥接
+├── test/              核心网络、状态迁移、界面交互回归套件及本地 TLS 测试夹具
+├── integration_test/  真实桌面窗口与移动设备端到端集成测试
+├── tool/              自动化检查（check.ps1）与防乱码可复现打包脚本（package-windows.ps1）
+└── docs/              架构说明、使用指南与历史版本发布记录
 ```
 
-更多说明：[项目架构](docs/architecture.md)、[测试说明](test/README.md)、[更新记录](CHANGELOG.md)、[文档索引](docs/README.md)。
+- **深入阅读**：[文档总索引](docs/README.md) · [项目架构与目录职责](docs/architecture.md) · [完整使用指南](docs/usage.md) · [开发与发布规范](docs/development.md) · [测试分类说明](test/README.md)
 
-## 注意事项
+---
 
-- 只测试有授权的目标。直连仍可能受系统 VPN/TUN 和路由影响，本程序不是 VPN 或抓包工具。
-- 「不做 TLS 握手」会直接发送明文，即使 URL 是 `https://`，不要用它发送敏感内容。
-- 代理密码、URL 和载荷历史保存在本机，日志也可能含有口令或 Token，分享前请脱敏。
-- `test/fixtures/` 里的证书和私钥仅用于本地测试，不要用于实际服务。
+## 安全与使用须知
 
-本项目暂未添加项目许可证。第三方组件说明及许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- **合规测试**：请仅对拥有合法授权的目标服务执行连接与负载测试。直连模式仍可能受本机系统 VPN / TUN 网卡及路由表影响，本工具不是抓包驱动或 VPN 客户端。
+- **明文风险**：开启「不做 TLS 握手」后，即便目标 URL 为 `https://` 也会直接发送未加密明文，切勿在其中携带真实口令或敏感数据。
+- **本地脱敏**：代理密码、URL 与载荷历史以明文保存在本机，导出的日志也可能包含 Token 或凭证；对外分享截图、日志或压缩包前请务必脱敏（分发程序请使用 `package-windows.ps1` 生成的干净归档，不要直接打包运行过的目录）。
+- **测试证书**：`test/fixtures/` 内置的证书与私钥均为公开的本地回环测试夹具，严禁用于任何真实线上服务。
+
+---
+
+## 许可证
+
+本项目源码基于 [MIT License](LICENSE) 开源。随附的 OpenSSL 3 运行库（Apache License 2.0）及其他第三方依赖许可说明详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
